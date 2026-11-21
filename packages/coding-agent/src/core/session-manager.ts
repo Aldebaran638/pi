@@ -13,7 +13,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "fs";
-import { readdir, stat } from "fs/promises";
+import { open, readdir, stat } from "fs/promises";
 import { join, resolve } from "path";
 import { createInterface } from "readline";
 import { StringDecoder } from "string_decoder";
@@ -507,6 +507,42 @@ function parseSessionEntryLine(line: string): FileEntry | null {
 	} catch {
 		// Skip malformed lines
 		return null;
+	}
+}
+
+/** Read the last complete entry without loading the session history. */
+export async function readSessionTailId(filePath: string, size: number): Promise<string | undefined> {
+	const file = await open(filePath, "r");
+	try {
+		let end = size;
+		let foundTerminator = false;
+		let chunks: Buffer[] = [];
+		while (end > 0) {
+			const start = Math.max(0, end - 8192);
+			const buffer = Buffer.allocUnsafe(end - start);
+			const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
+			if (bytesRead !== buffer.length) return undefined;
+
+			let lineEnd = buffer.length;
+			for (let i = buffer.length - 1; i >= 0; i--) {
+				if (buffer[i] !== 10) continue;
+				if (foundTerminator) {
+					chunks.push(buffer.subarray(i + 1, lineEnd));
+					const entry = parseSessionEntryLine(Buffer.concat(chunks.reverse()).toString("utf8"));
+					if (entry && entry.type !== "session" && typeof entry.id === "string") return entry.id;
+					chunks = [];
+				}
+				foundTerminator = true;
+				lineEnd = i;
+			}
+			if (foundTerminator) chunks.push(buffer.subarray(0, lineEnd));
+			end = start;
+		}
+		chunks.reverse();
+		const entry = parseSessionEntryLine(Buffer.concat(chunks).toString("utf8"));
+		return entry && entry.type !== "session" && typeof entry.id === "string" ? entry.id : undefined;
+	} finally {
+		await file.close();
 	}
 }
 

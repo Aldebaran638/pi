@@ -80,7 +80,12 @@ import { defaultModelPerProvider, findExactModelReferenceMatch, resolveModelScop
 import { DefaultPackageManager } from "../../core/package-manager.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
-import { type SessionEntry, SessionManager, sessionEntryToContextMessages } from "../../core/session-manager.ts";
+import {
+	readSessionTailId,
+	type SessionEntry,
+	SessionManager,
+	sessionEntryToContextMessages,
+} from "../../core/session-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import type { SourceInfo } from "../../core/source-info.ts";
 import { isInstallTelemetryEnabled } from "../../core/telemetry.ts";
@@ -329,6 +334,10 @@ export class InteractiveMode {
 	private fdPath: string | undefined;
 	private editorContainer: Container;
 	private footer: FooterComponent;
+	private sessionTailTimer: NodeJS.Timeout | undefined;
+	private sessionTailCheckPending = false;
+	private sessionTail: { file: string; size: number; mtimeMs: number; id: string | undefined } | undefined;
+	private refreshingSession = false;
 	private footerDataProvider: FooterDataProvider;
 	// Stored so the same manager can be injected into custom editors, selectors, and extension UI.
 	private keybindings: KeybindingsManager;
@@ -786,6 +795,8 @@ export class InteractiveMode {
 
 		// Initialize extensions first so resources are shown before messages
 		await this.rebindCurrentSession();
+		this.sessionTailTimer = setInterval(() => void this.checkSessionTail(), 2000);
+		this.sessionTailTimer.unref();
 
 		// Render initial messages AFTER showing loaded resources
 		this.renderInitialMessages();
@@ -1718,6 +1729,7 @@ export class InteractiveMode {
 	private async rebindCurrentSession(options: { renderBeforeBind?: boolean } = {}): Promise<void> {
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
+		this.setSessionRefreshIcon("");
 		this.applyRuntimeSettings();
 		if (options.renderBeforeBind) {
 			this.renderCurrentSessionState();
@@ -1730,6 +1742,86 @@ export class InteractiveMode {
 		await this.updateAvailableProviderCount();
 		this.updateEditorBorderColor();
 		this.updateTerminalTitle();
+		void this.checkSessionTail();
+	}
+
+	private setSessionRefreshIcon(icon: string): void {
+		if (this.footer.sessionRefreshIcon === icon) return;
+		this.footer.sessionRefreshIcon = icon;
+		this.footer.sessionRefreshHovered = false;
+		const session = this.session;
+		const file = this.sessionManager.getSessionFile();
+		this.ui.setClickableLine(
+			icon
+				? {
+						prefixes: [icon, theme.inverse(icon)],
+						onHover: (hovered) => {
+							if (this.footer.sessionRefreshHovered === hovered) return;
+							this.footer.sessionRefreshHovered = hovered;
+							this.ui.requestRender();
+						},
+						onClick: () => {
+							if (
+								!file ||
+								session !== this.session ||
+								!this.editorContainer.children.includes(this.editor) ||
+								!this.canRefreshSession()
+							)
+								return;
+							this.refreshingSession = true;
+							this.setSessionRefreshIcon("");
+							void this.handleResumeSession(file).finally(() => {
+								this.refreshingSession = false;
+								void this.checkSessionTail();
+							});
+						},
+					}
+				: undefined,
+		);
+		this.ui.requestRender();
+	}
+
+	private canRefreshSession(): boolean {
+		return (
+			this.isInitialized &&
+			!this.isShuttingDown &&
+			!this.customFooter &&
+			this.session.isIdle &&
+			!this.session.isCompacting &&
+			!this.session.isBashRunning &&
+			!this.refreshingSession
+		);
+	}
+
+	private async checkSessionTail(): Promise<void> {
+		if (this.sessionTailCheckPending || !this.isInitialized || this.isShuttingDown) return;
+		const manager = this.sessionManager;
+		const file = manager.getSessionFile();
+		if (!file || !this.canRefreshSession()) {
+			this.setSessionRefreshIcon("");
+			return;
+		}
+
+		this.sessionTailCheckPending = true;
+		try {
+			const { size, mtimeMs } = await fs.promises.stat(file);
+			if (
+				this.sessionTail?.file !== file ||
+				this.sessionTail.size !== size ||
+				this.sessionTail.mtimeMs !== mtimeMs
+			) {
+				this.sessionTail = { file, size, mtimeMs, id: await readSessionTailId(file, size) };
+			}
+			if (manager === this.sessionManager && this.canRefreshSession()) {
+				const tail = this.sessionTail.id;
+				this.setSessionRefreshIcon(tail && tail !== manager.getLeafId() ? theme.fg("warning", " ↻ ") : "");
+			}
+		} catch {
+			// A new session may not have a file yet, or the file may have been removed.
+			if (manager === this.sessionManager) this.setSessionRefreshIcon("");
+		} finally {
+			this.sessionTailCheckPending = false;
+		}
 	}
 
 	private async handleFatalRuntimeError(prefix: string, error: unknown): Promise<never> {
@@ -2628,6 +2720,10 @@ export class InteractiveMode {
 
 	private setupEditorSubmitHandler(): void {
 		this.defaultEditor.onSubmit = async (text: string) => {
+			if (this.refreshingSession) {
+				this.editor.setText(text);
+				return;
+			}
 			text = text.trim();
 			if (!text) return;
 
@@ -2830,6 +2926,7 @@ export class InteractiveMode {
 
 		switch (event.type) {
 			case "agent_start":
+				this.setSessionRefreshIcon("");
 				this.pendingTools.clear();
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
@@ -3034,10 +3131,12 @@ export class InteractiveMode {
 				break;
 
 			case "agent_settled":
+				void this.checkSessionTail();
 				await this.checkShutdownRequested();
 				break;
 
 			case "compaction_start": {
+				this.setSessionRefreshIcon("");
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
 				}
@@ -6012,6 +6111,7 @@ export class InteractiveMode {
 	}
 
 	stop(): void {
+		clearInterval(this.sessionTailTimer);
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);
 		}

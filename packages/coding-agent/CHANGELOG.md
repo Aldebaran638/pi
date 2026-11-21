@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Show a clickable refresh icon in the terminal footer when the current session node differs from the end of the session file.
+
 ## [0.81.1] - 2026-07-21
 
 ### New Features

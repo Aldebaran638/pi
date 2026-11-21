@@ -48,6 +48,8 @@ export function formatCwdForFooter(cwd: string, home: string | undefined): strin
  * Computes token/context stats from session, gets git branch and extension statuses from provider.
  */
 export class FooterComponent implements Component {
+	sessionRefreshIcon = "";
+	sessionRefreshHovered = false;
 	private autoCompactEnabled = true;
 	private session: AgentSession;
 	private footerData: ReadonlyFooterDataProvider;
@@ -226,7 +228,12 @@ export class FooterComponent implements Component {
 		const remainder = statsLine.slice(statsLeft.length); // padding + rightSide
 		const dimRemainder = theme.fg("dim", remainder);
 
-		const pwdLine = truncateToWidth(theme.fg("dim", pwd), width, theme.fg("dim", "..."));
+		const icon = this.sessionRefreshHovered ? theme.inverse(this.sessionRefreshIcon) : this.sessionRefreshIcon;
+		const pwdLine = truncateToWidth(
+			icon ? `${icon} ${theme.fg("dim", pwd)}` : theme.fg("dim", pwd),
+			width,
+			theme.fg("dim", "..."),
+		);
 		const lines = [pwdLine, dimStatsLeft + dimRemainder];
 
 		// Add extension statuses on a single line, sorted by key alphabetically

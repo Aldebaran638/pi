@@ -19,6 +19,8 @@ import { deleteKittyImage, getCapabilities, isImageLine, setCellDimensions } fro
 import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
 
 const KITTY_SEQUENCE_PREFIX = "\x1b_G";
+const ENABLE_LINE_MOUSE = "\x1b[?1006h\x1b[?1003h";
+const DISABLE_LINE_MOUSE = "\x1b[?1003l\x1b[?1006l";
 
 interface KittyImageHeader {
 	ids: number[];
@@ -89,6 +91,11 @@ export interface Component {
 
 type InputListenerResult = { consume?: boolean; data?: string } | undefined;
 type InputListener = (data: string) => InputListenerResult;
+type ClickableLine = {
+	prefixes: readonly string[];
+	onClick: () => void;
+	onHover: (hovered: boolean) => void;
+};
 type PendingOsc11BackgroundQuery = {
 	settled: boolean;
 	resolve: ((rgb: RgbColor | undefined) => void) | undefined;
@@ -300,6 +307,11 @@ export class TUI extends Container {
 	private previousHeight = 0;
 	private focusedComponent: Component | null = null;
 	private inputListeners = new Set<InputListener>();
+	private clickableLine: ClickableLine | undefined;
+	private pendingLinePointer:
+		| { target: ClickableLine; offset: number; clickRow?: number; hoverRow?: number }
+		| undefined;
+	private linePointerTimeout: NodeJS.Timeout | undefined;
 
 	/** Global callback for debug key (Shift+Ctrl+D). Called before input is forwarded to focused component. */
 	public onDebug?: () => void;
@@ -639,6 +651,7 @@ export class TUI extends Container {
 			() => this.requestRender(),
 		);
 		this.terminal.hideCursor();
+		if (this.clickableLine) this.terminal.write(ENABLE_LINE_MOUSE);
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031h");
 		}
@@ -651,6 +664,15 @@ export class TUI extends Container {
 		return () => {
 			this.inputListeners.delete(listener);
 		};
+	}
+
+	/** Register click and hover actions across a rendered line prefix. */
+	setClickableLine(target?: ClickableLine): void {
+		const wasEnabled = !!this.clickableLine;
+		this.clickableLine = target;
+		if (!this.stopped && wasEnabled !== !!target) {
+			this.terminal.write(target ? ENABLE_LINE_MOUSE : DISABLE_LINE_MOUSE);
+		}
 	}
 
 	removeInputListener(listener: InputListener): void {
@@ -686,6 +708,12 @@ export class TUI extends Container {
 
 	stop(): void {
 		this.stopped = true;
+		if (this.clickableLine) {
+			this.terminal.write(DISABLE_LINE_MOUSE);
+			this.clickableLine.onHover(false);
+		}
+		this.pendingLinePointer = undefined;
+		clearTimeout(this.linePointerTimeout);
 		if (this.renderTimer) {
 			clearTimeout(this.renderTimer);
 			this.renderTimer = undefined;
@@ -761,6 +789,9 @@ export class TUI extends Container {
 	}
 
 	private handleInput(data: string): void {
+		if (this.consumeLinePointer(data)) {
+			return;
+		}
 		if (this.consumeOsc11BackgroundResponse(data)) {
 			return;
 		}
@@ -869,6 +900,59 @@ export class TUI extends Container {
 		for (const listener of this.terminalColorSchemeListeners) {
 			listener(scheme);
 		}
+		return true;
+	}
+
+	private consumeLinePointer(data: string): boolean {
+		const position = /^\x1b\[(\d+);\d+R$/.exec(data);
+		if (position && this.pendingLinePointer) {
+			const pointer = this.pendingLinePointer;
+			this.pendingLinePointer = undefined;
+			clearTimeout(this.linePointerTimeout);
+			if (pointer.target === this.clickableLine && !this.hasOverlay()) {
+				const row = Number(position[1]) + pointer.offset;
+				if (pointer.hoverRow !== undefined) pointer.target.onHover(pointer.hoverRow === row);
+				if (pointer.clickRow === row) pointer.target.onClick();
+			}
+			return true;
+		}
+
+		const mouse = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(data);
+		const target = this.clickableLine;
+		if (!mouse || !target) return false;
+		const hover = mouse[1] === "35" && mouse[4] === "M";
+		const click = mouse[1] === "0" && mouse[4] === "m";
+		const column = Number(mouse[2]);
+		if (column < 1 || column > visibleWidth(target.prefixes[0] ?? "") || this.hasOverlay()) {
+			if (this.pendingLinePointer) this.pendingLinePointer.hoverRow = undefined;
+			target.onHover(false);
+			return true;
+		}
+		if (!hover && !click) return true;
+		const row = Number(mouse[3]);
+		if (this.pendingLinePointer?.target === target) {
+			if (hover) this.pendingLinePointer.hoverRow = row;
+			if (click) this.pendingLinePointer.clickRow = row;
+			return true;
+		}
+
+		let line = this.previousLines.length - 1;
+		while (line >= 0 && !target.prefixes.some((prefix) => this.previousLines[line].startsWith(prefix))) line--;
+		if (line < 0) return true;
+
+		// The first rendered line may start below the top of the terminal.
+		// Ask for the actual cursor row to translate our relative line offset.
+		this.pendingLinePointer = {
+			target,
+			offset: line - this.hardwareCursorRow,
+			hoverRow: hover ? row : undefined,
+			clickRow: click ? row : undefined,
+		};
+		clearTimeout(this.linePointerTimeout);
+		this.linePointerTimeout = setTimeout(() => {
+			this.pendingLinePointer = undefined;
+		}, 500);
+		this.terminal.write("\x1b[6n");
 		return true;
 	}
 
