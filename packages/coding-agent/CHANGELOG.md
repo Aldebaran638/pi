@@ -5,6 +5,11 @@
 ### Added
 
 - Show a clickable refresh icon in the terminal footer when the current session node differs from the end of the session file.
+- Resume unfinished tasks after threshold compaction when the summary identifies a concrete next step that needs no user input or confirmation.
+
+### Fixed
+
+- Compact before the next model request when tool results bring a running session over the context threshold.
 
 ## [0.81.1] - 2026-07-21
 

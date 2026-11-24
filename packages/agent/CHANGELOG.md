@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Run `prepareNextTurn` only when another assistant turn is about to start, after `shouldStopAfterTurn` and queue checks.
+
 ## [0.81.1] - 2026-07-21
 
 ### Added

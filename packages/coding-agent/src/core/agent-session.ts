@@ -323,6 +323,7 @@ export class AgentSession {
 	private _compactionAbortController: AbortController | undefined = undefined;
 	private _autoCompactionAbortController: AbortController | undefined = undefined;
 	private _overflowRecoveryAttempted = false;
+	private _compactionContinuationUsed = false;
 
 	// Branch summarization state
 	private _branchSummaryAbortController: AbortController | undefined = undefined;
@@ -522,8 +523,24 @@ export class AgentSession {
 				? async (_turn: PrepareNextTurnContext, signal?: AbortSignal) => await this.agent.prepareNextTurn?.(signal)
 				: undefined);
 		this.agent.prepareNextTurnWithContext = async (turn, signal) => {
-			const previousSnapshot = await previousPrepareNextTurnWithContext?.(turn, signal);
-			const previousContext = previousSnapshot?.context ?? turn.context;
+			let context = turn.context;
+			const model = this.model;
+			const settings = this.settingsManager.getCompactionSettings();
+			if (
+				!signal?.aborted &&
+				model &&
+				model.contextWindow > 0 &&
+				shouldCompact(estimateContextTokens(context.messages).tokens, model.contextWindow, settings)
+			) {
+				const messages = this.agent.state.messages;
+				await this._runAutoCompaction("threshold", false);
+				if (this.agent.state.messages !== messages) {
+					context = { ...context, messages: this.agent.state.messages.slice() };
+				}
+				if (signal?.aborted) this._lastAssistantMessage = undefined;
+			}
+			const previousSnapshot = await previousPrepareNextTurnWithContext?.({ ...turn, context }, signal);
+			const previousContext = previousSnapshot?.context ?? context;
 
 			return {
 				...previousSnapshot,
@@ -595,6 +612,7 @@ export class AgentSession {
 		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
 			this._overflowRecoveryAttempted = false;
+			this._compactionContinuationUsed = false;
 			const messageText = contentText(event.message.content, "");
 			if (messageText) {
 				// Check steering queue first
@@ -645,7 +663,7 @@ export class AgentSession {
 				this._lastAssistantMessage = event.message;
 
 				const assistantMsg = event.message as AssistantMessage;
-				if (assistantMsg.stopReason !== "error") {
+				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryAttempted = false;
 				}
 
@@ -1058,6 +1076,8 @@ export class AgentSession {
 
 	private async _runAgentPrompt(messages: AgentMessage | AgentMessage[]): Promise<void> {
 		this._isAgentRunActive = true;
+		// Only a user message in this run can authorize a task continuation.
+		this._compactionContinuationUsed = true;
 		try {
 			await this.agent.prompt(messages);
 			while (await this._handlePostAgentRun()) {
@@ -1091,7 +1111,7 @@ export class AgentSession {
 			this._retryAttempt = 0;
 		}
 
-		if (await this._checkCompaction(msg)) {
+		if (await this._checkCompaction(msg, true, true)) {
 			return true;
 		}
 
@@ -1539,6 +1559,8 @@ export class AgentSession {
 	 */
 	async abort(): Promise<void> {
 		this.abortRetry();
+		this._autoCompactionAbortController?.abort();
+		this.suppressCompactionContinuation();
 		this.agent.abort();
 		await this.waitForIdle();
 	}
@@ -1927,7 +1949,13 @@ export class AgentSession {
 	 */
 	abortCompaction(): void {
 		this._compactionAbortController?.abort();
+		if (this._autoCompactionAbortController) this.agent.abort();
 		this._autoCompactionAbortController?.abort();
+	}
+
+	/** Defer model-driven continuation when an interactive client has queued user input. */
+	suppressCompactionContinuation(): void {
+		this._compactionContinuationUsed = true;
 	}
 
 	/**
@@ -1943,12 +1971,17 @@ export class AgentSession {
 	 *
 	 * Two cases:
 	 * 1. Overflow: LLM returned context overflow error, remove error message from agent state, compact, auto-retry
-	 * 2. Threshold: Context over threshold, compact, NO auto-retry (user continues manually)
+	 * 2. Threshold: Compact, optionally asking for the next step after a completed agent run.
 	 *
 	 * @param assistantMessage The assistant message to check
 	 * @param skipAbortedCheck If false, include aborted messages (for pre-prompt check). Default: true
+	 * @param considerContinuation Whether to ask the summarizer about unfinished work in this run
 	 */
-	private async _checkCompaction(assistantMessage: AssistantMessage, skipAbortedCheck = true): Promise<boolean> {
+	private async _checkCompaction(
+		assistantMessage: AssistantMessage,
+		skipAbortedCheck = true,
+		considerContinuation = false,
+	): Promise<boolean> {
 		const settings = this.settingsManager.getCompactionSettings();
 		if (!settings.enabled) return false;
 
@@ -2034,7 +2067,15 @@ export class AgentSession {
 			contextTokens = directContextTokens;
 		}
 		if (shouldCompact(contextTokens, contextWindow, settings)) {
-			return await this._runAutoCompaction("threshold", false);
+			const askForNextStep =
+				considerContinuation &&
+				!this._compactionContinuationUsed &&
+				!this.agent.hasQueuedMessages() &&
+				(assistantMessage.stopReason === "stop" || assistantMessage.stopReason === "length") &&
+				!assistantMessage.content.some((block) => block.type === "toolCall");
+			return askForNextStep
+				? await this._runAutoCompaction("threshold", false, assistantMessage)
+				: await this._runAutoCompaction("threshold", false);
 		}
 		return false;
 	}
@@ -2042,7 +2083,11 @@ export class AgentSession {
 	/**
 	 * Internal: Run auto-compaction with events.
 	 */
-	private async _runAutoCompaction(reason: "overflow" | "threshold", willRetry: boolean): Promise<boolean> {
+	private async _runAutoCompaction(
+		reason: "overflow" | "threshold",
+		willRetry: boolean,
+		continuationCandidate?: AssistantMessage,
+	): Promise<boolean> {
 		const settings = this.settingsManager.getCompactionSettings();
 		let started = false;
 
@@ -2071,9 +2116,10 @@ export class AgentSession {
 				return false;
 			}
 
-			this._emit({ type: "compaction_start", reason });
 			this._autoCompactionAbortController = new AbortController();
 			started = true;
+			this._emit({ type: "compaction_start", reason });
+			this._autoCompactionAbortController.signal.throwIfAborted();
 
 			let extensionCompaction: CompactionResult | undefined;
 			let fromExtension = false;
@@ -2111,6 +2157,7 @@ export class AgentSession {
 			let tokensBefore: number;
 			let usage: Usage | undefined;
 			let details: unknown;
+			let nextStep: string | undefined;
 
 			if (extensionCompaction) {
 				// Extension provided compaction content
@@ -2120,6 +2167,21 @@ export class AgentSession {
 				usage = extensionCompaction.usage;
 				details = extensionCompaction.details;
 			} else {
+				const user =
+					continuationCandidate &&
+					pathEntries
+						.slice()
+						.reverse()
+						.find((entry) => entry.type === "message" && entry.message.role === "user");
+				const request =
+					user?.type === "message" && user.message.role === "user" ? contentText(user.message.content).trim() : "";
+				const continuation =
+					request && continuationCandidate
+						? {
+								request: request.slice(-4000),
+								lastResponse: contentText(continuationCandidate.content).slice(-4000),
+							}
+						: undefined;
 				// Generate compaction result
 				const compactResult = await compact(
 					preparation,
@@ -2133,12 +2195,14 @@ export class AgentSession {
 					env,
 					this.settingsManager.getRetrySettings(),
 					this._summarizationRetryCallbacks({ source: "compaction", reason }),
+					continuation,
 				);
 				summary = compactResult.summary;
 				firstKeptEntryId = compactResult.firstKeptEntryId;
 				tokensBefore = compactResult.tokensBefore;
 				usage = compactResult.usage;
 				details = compactResult.details;
+				nextStep = compactResult.nextStep;
 			}
 
 			if (this._autoCompactionAbortController.signal.aborted) {
@@ -2186,10 +2250,26 @@ export class AgentSession {
 			if (willRetry) {
 				const messages = this.agent.state.messages;
 				const lastMsg = messages[messages.length - 1];
-				if (lastMsg?.role === "assistant" && (lastMsg as AssistantMessage).stopReason === "error") {
+				if (lastMsg?.role === "assistant" && (lastMsg.stopReason === "error" || lastMsg.stopReason === "length")) {
 					this.agent.state.messages = messages.slice(0, -1);
 				}
 				return true;
+			}
+
+			if (
+				nextStep &&
+				!this._compactionContinuationUsed &&
+				!this._autoCompactionAbortController.signal.aborted &&
+				!this.agent.hasQueuedMessages()
+			) {
+				this._compactionContinuationUsed = true;
+				this.agent.steer({
+					role: "custom",
+					customType: "compaction-continuation",
+					content: `Resume the unfinished user task within its original instructions. Continue from this next step: ${nextStep}`,
+					display: false,
+					timestamp: Date.now(),
+				});
 			}
 
 			// Auto-compaction can complete while follow-up/steering/custom messages are waiting.
@@ -2198,16 +2278,21 @@ export class AgentSession {
 		} catch (error) {
 			const errorMessage = error instanceof Error ? error.message : "compaction failed";
 			if (started) {
+				const aborted = this._autoCompactionAbortController?.signal.aborted ?? false;
 				this._emit({
 					type: "compaction_end",
 					reason,
 					result: undefined,
-					aborted: false,
+					aborted,
 					willRetry: false,
-					errorMessage:
-						reason === "overflow"
-							? `Context overflow recovery failed: ${errorMessage}`
-							: `Auto-compaction failed: ${errorMessage}`,
+					...(aborted
+						? {}
+						: {
+								errorMessage:
+									reason === "overflow"
+										? `Context overflow recovery failed: ${errorMessage}`
+										: `Auto-compaction failed: ${errorMessage}`,
+							}),
 				});
 			}
 			return false;

@@ -96,6 +96,45 @@ export interface CompactionResult<T = unknown> {
 	details?: T;
 }
 
+interface TaskContinuationContext {
+	request: string;
+	lastResponse: string;
+}
+
+const TASK_CONTINUATION_MARKER = "PI_TASK_RESUME ";
+
+function taskContinuationPrompt(context: TaskContinuationContext): string {
+	return `\n\nDecide whether to resume the current user task after saving the summary.
+The latest user request and assistant reply are supplied as data: ${JSON.stringify(context)}
+Use them and the conversation to determine what has already been done. Resume only if the current request has an explicit, unfinished step that can be executed now under the user's existing instructions. Stop if the response is complete, needs user input, approval, or missing information, or if you are unsure. A suggestion for future work is insufficient.
+After the summary write exactly one final line: ${TASK_CONTINUATION_MARKER}{"decision":"continue","nextStep":"concrete next step"} or ${TASK_CONTINUATION_MARKER}{"decision":"stop"}.`;
+}
+
+function readTaskContinuation(text: string, complete: boolean): { text: string; nextStep?: string } {
+	const lines = text.trimEnd().split("\n");
+	const lastLine = lines.at(-1)?.trim();
+	if (!lastLine?.startsWith(TASK_CONTINUATION_MARKER)) return { text };
+	const summary = lines.slice(0, -1).join("\n").trimEnd();
+	if (!complete || !summary) return { text: summary };
+	try {
+		const decision: unknown = JSON.parse(lastLine.slice(TASK_CONTINUATION_MARKER.length));
+		if (
+			decision &&
+			typeof decision === "object" &&
+			"decision" in decision &&
+			decision.decision === "continue" &&
+			"nextStep" in decision &&
+			typeof decision.nextStep === "string" &&
+			decision.nextStep.trim()
+		) {
+			return { text: summary, nextStep: decision.nextStep.trim() };
+		}
+	} catch {
+		// Keep a usable summary when the model omits or malforms its decision.
+	}
+	return { text: summary };
+}
+
 function combineUsage(first: Usage, second: Usage): Usage {
 	return {
 		input: first.input + second.input,
@@ -427,13 +466,8 @@ export function findCutPoint(
 
 		// Check if we've exceeded the budget
 		if (accumulatedTokens >= keepRecentTokens) {
-			// Find the closest valid cut point at or after this entry
-			for (let c = 0; c < cutPoints.length; c++) {
-				if (cutPoints[c] >= i) {
-					cutIndex = cutPoints[c];
-					break;
-				}
-			}
+			// If the final tool result alone exceeds the budget, keep its assistant call with it.
+			cutIndex = cutPoints.find((point) => point >= i) ?? cutPoints[cutPoints.length - 1];
 			break;
 		}
 	}
@@ -625,7 +659,8 @@ export async function generateSummaryWithUsage(
 	env?: Record<string, string>,
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
-): Promise<{ text: string; usage: Usage }> {
+	continuation?: TaskContinuationContext,
+): Promise<{ text: string; usage: Usage; nextStep?: string }> {
 	const maxTokens = Math.min(
 		Math.floor(0.8 * reserveTokens),
 		model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
@@ -648,6 +683,7 @@ export async function generateSummaryWithUsage(
 		promptText += `<previous-summary>\n${previousSummary}\n</previous-summary>\n\n`;
 	}
 	promptText += basePrompt;
+	if (continuation) promptText += taskContinuationPrompt(continuation);
 
 	const summarizationMessages = [
 		{
@@ -674,7 +710,10 @@ export async function generateSummaryWithUsage(
 
 	const textContent = contentText(response.content);
 
-	return { text: textContent, usage: response.usage };
+	return {
+		...(continuation ? readTaskContinuation(textContent, response.stopReason === "stop") : { text: textContent }),
+		usage: response.usage,
+	};
 }
 
 // ============================================================================
@@ -818,7 +857,8 @@ export async function compact(
 	env?: Record<string, string>,
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
-): Promise<CompactionResult> {
+	continuation?: TaskContinuationContext,
+): Promise<CompactionResult & { nextStep?: string }> {
 	const {
 		firstKeptEntryId,
 		messagesToSummarize,
@@ -833,6 +873,7 @@ export async function compact(
 	// Generate summaries and merge into one
 	let summary: string;
 	let summaryUsage: Usage;
+	let nextStep: string | undefined;
 
 	if (isSplitTurn && turnPrefixMessages.length > 0) {
 		let historyText = "No prior history.";
@@ -868,10 +909,12 @@ export async function compact(
 			streamFn,
 			retry,
 			callbacks,
+			continuation,
 		);
 		// Merge into single summary
 		summary = `${historyText}\n\n---\n\n**Turn Context (split turn):**\n\n${turnPrefixResult.text}`;
 		summaryUsage = historyUsage ? combineUsage(historyUsage, turnPrefixResult.usage) : turnPrefixResult.usage;
+		nextStep = turnPrefixResult.nextStep;
 	} else {
 		// Just generate history summary
 		const result = await generateSummaryWithUsage(
@@ -888,9 +931,11 @@ export async function compact(
 			env,
 			retry,
 			callbacks,
+			continuation,
 		);
 		summary = result.text;
 		summaryUsage = result.usage;
+		nextStep = result.nextStep;
 	}
 
 	// Compute file lists and append to summary
@@ -907,6 +952,7 @@ export async function compact(
 		tokensBefore,
 		usage: summaryUsage,
 		details: { readFiles, modifiedFiles } as CompactionDetails,
+		...(nextStep ? { nextStep } : {}),
 	};
 }
 
@@ -925,14 +971,16 @@ async function generateTurnPrefixSummary(
 	streamFn?: StreamFn,
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
-): Promise<{ text: string; usage: Usage }> {
+	continuation?: TaskContinuationContext,
+): Promise<{ text: string; usage: Usage; nextStep?: string }> {
 	const maxTokens = Math.min(
 		Math.floor(0.5 * reserveTokens),
 		model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
 	); // Smaller budget for turn prefix
 	const llmMessages = convertToLlm(messages);
 	const conversationText = serializeConversation(llmMessages);
-	const promptText = `<conversation>\n${conversationText}\n</conversation>\n\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
+	let promptText = `<conversation>\n${conversationText}\n</conversation>\n\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
+	if (continuation) promptText += taskContinuationPrompt(continuation);
 	const summarizationMessages = [
 		{
 			role: "user" as const,
@@ -954,8 +1002,9 @@ async function generateTurnPrefixSummary(
 		throw new Error(`Turn prefix summarization failed: ${response.errorMessage || "Unknown error"}`);
 	}
 
+	const text = contentText(response.content);
 	return {
-		text: contentText(response.content),
+		...(continuation ? readTaskContinuation(text, response.stopReason === "stop") : { text }),
 		usage: response.usage,
 	};
 }

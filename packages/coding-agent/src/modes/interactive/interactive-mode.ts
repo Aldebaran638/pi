@@ -2926,8 +2926,12 @@ export class InteractiveMode {
 
 		switch (event.type) {
 			case "agent_start":
-				this.setSessionRefreshIcon("");
-				this.pendingTools.clear();
+			case "turn_start":
+				if (event.type === "turn_start" && this.activeStatusIndicator?.kind === "working") break;
+				if (event.type === "agent_start") {
+					this.setSessionRefreshIcon("");
+					this.pendingTools.clear();
+				}
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
 				}
@@ -4108,6 +4112,7 @@ export class InteractiveMode {
 	}
 
 	private queueCompactionMessage(text: string, mode: "steer" | "followUp"): void {
+		this.session.suppressCompactionContinuation();
 		this.compactionQueuedMessages.push({ text, mode });
 		this.editor.addToHistory?.(text);
 		this.editor.setText("");
