@@ -61,6 +61,28 @@ it("compacts after tool results and continues the same run without repeating the
 	expect(getAssistantTexts(harness).at(-1)).toBe("Done");
 });
 
+it("does not make another request when between-turn compaction is cancelled", async () => {
+	const execute = vi.fn(async () => ({
+		content: [{ type: "text" as const, text: "tool output ".repeat(70) }],
+		details: {},
+	}));
+	const harness = await setup([
+		{ name: "check", label: "Check", description: "Check", parameters: Type.Object({}), execute },
+	]);
+	harness.session.subscribe((event) => {
+		if (event.type === "compaction_start") harness.session.abortCompaction();
+	});
+	harness.setResponses([fauxAssistantMessage(fauxToolCall("check", {}), { stopReason: "toolUse" })]);
+
+	await harness.session.prompt("Run the check and report the result.");
+
+	expect(execute).toHaveBeenCalledTimes(1);
+	expect(harness.faux.state.callCount).toBe(1);
+	expect(harness.eventsOfType("compaction_end").at(0)).toMatchObject({ aborted: true, willRetry: false });
+	expect(harness.eventsOfType("agent_end")).toHaveLength(1);
+	expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
+});
+
 it("uses the saved summary and an internal handoff to resume an unfinished task", async () => {
 	const harness = await setup();
 	harness.setResponses([
