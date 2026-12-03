@@ -1,5 +1,20 @@
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+	linkSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import lockfile from "proper-lockfile";
+import { CONFIG_DIR_NAME } from "../config.ts";
+import { canonicalizePath } from "../utils/paths.ts";
+import { findGitPaths } from "./footer-data-provider.ts";
 import { resolveReadPath, resolveToCwd } from "./tools/path-utils.ts";
 
 export type PermissionMode = "strict" | "ask" | "allow";
@@ -7,6 +22,7 @@ export type PermissionDecision = "allow" | "deny" | "ask";
 
 export interface PermissionRule {
 	workspace?: string;
+	sessionId?: string;
 	tool: string;
 	decision: "allow" | "deny";
 	match?: string;
@@ -14,6 +30,7 @@ export interface PermissionRule {
 
 export interface ToolRequest {
 	workspace: string;
+	sessionId?: string;
 	tool: string;
 	input: Record<string, unknown>;
 }
@@ -50,7 +67,7 @@ export function evaluateToolPermission(
 	rules: PermissionRule[],
 	mode: PermissionMode,
 ): PermissionDecision {
-	const { tool, workspace, input } = request;
+	const { tool, workspace, sessionId, input } = request;
 	const rawCommand =
 		(tool === "bash" || tool === "shell.start") && typeof input.command === "string" ? input.command : undefined;
 	const commands = rawCommand === undefined ? undefined : literalCommands(rawCommand);
@@ -66,14 +83,16 @@ export function evaluateToolPermission(
 			// An unresolvable path receives the current mode's unmatched decision.
 		}
 	}
-	const selected = rules.filter((rule) => (!rule.workspace || rule.workspace === workspace) && rule.tool === tool);
+	const scoped = rules.filter(
+		(rule) => (!rule.workspace || rule.workspace === workspace) && (!rule.sessionId || rule.sessionId === sessionId),
+	);
+	const selected = scoped.filter((rule) => rule.tool === tool);
 	const shellDenies =
 		rawCommand === undefined
 			? []
-			: rules.filter(
+			: scoped.filter(
 					(rule) =>
 						rule.decision === "deny" &&
-						(!rule.workspace || rule.workspace === workspace) &&
 						(rule.tool === "bash" || rule.tool === "shell.start") &&
 						rule.tool !== tool,
 				);
@@ -105,19 +124,29 @@ export function toolPermissionFingerprint(input: Record<string, unknown>): strin
 	return JSON.stringify(Object.fromEntries(Object.entries(input).sort(([a], [b]) => a.localeCompare(b))));
 }
 
-export function loadPermissionRules(path: string): PermissionRule[] {
+type StoredPermissionRule = PermissionRule & { approval?: string };
+
+export function getPermissionProjectRoot(cwd: string): string {
+	const workspace = canonicalizePath(resolve(cwd));
+	return findGitPaths(workspace)?.repoDir ?? workspace;
+}
+
+function loadPermissionRules(path: string): StoredPermissionRule[] {
 	try {
+		if (!lstatSync(path).isFile()) throw new Error("The tool permissions path must be a regular file");
 		const rules: unknown = JSON.parse(readFileSync(path, "utf8"));
 		if (
 			!Array.isArray(rules) ||
 			!rules.every((rule: unknown) => {
 				if (rule === null || typeof rule !== "object") return false;
-				const { workspace, tool, decision, match } = rule as Partial<PermissionRule>;
+				const { workspace, sessionId, tool, decision, match, approval } = rule as Partial<StoredPermissionRule>;
 				return (
 					typeof tool === "string" &&
 					(decision === "allow" || decision === "deny") &&
 					(workspace === undefined || typeof workspace === "string") &&
-					(match === undefined || typeof match === "string")
+					(sessionId === undefined || (typeof sessionId === "string" && sessionId.length > 0)) &&
+					(match === undefined || typeof match === "string") &&
+					(approval === undefined || typeof approval === "string")
 				);
 			})
 		)
@@ -129,15 +158,89 @@ export function loadPermissionRules(path: string): PermissionRule[] {
 	}
 }
 
-export function savePermissionRule(path: string, rule: PermissionRule): void {
-	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	const lock = `${path}.lock`;
-	mkdirSync(lock, { mode: 0o700 });
-	try {
-		const staged = resolve(lock, "rules.json");
-		writeFileSync(staged, `${JSON.stringify([...loadPermissionRules(path), rule], null, 2)}\n`, { mode: 0o600 });
-		renameSync(staged, path);
-	} finally {
-		rmSync(lock, { recursive: true, force: true });
+function signRule(projectRoot: string, rule: PermissionRule, key: Buffer): Buffer {
+	const { workspace, sessionId, tool, decision, match } = rule;
+	return createHmac("sha256", key)
+		.update(JSON.stringify([projectRoot, workspace, sessionId, tool, decision, match]))
+		.digest();
+}
+
+/** Project files can restrict tools directly. Only locally approved rules can grant permission. */
+export class ProjectPermissionStore {
+	private readonly keyPath: string;
+
+	constructor(agentDir: string) {
+		this.keyPath = join(agentDir, "tool-permissions.key");
+	}
+
+	load(projectRoot: string): PermissionRule[] {
+		const projectDir = join(projectRoot, CONFIG_DIR_NAME);
+		if (lstatSync(projectDir, { throwIfNoEntry: false })?.isSymbolicLink()) return [];
+		const rules = loadPermissionRules(join(projectDir, "tool-permissions.json"));
+		if (!rules.some((rule) => rule.approval)) return rules.filter((rule) => rule.decision === "deny");
+		const key = this.readKey();
+		return rules.filter((rule) => {
+			if (rule.decision === "deny") return true;
+			if (!key || !rule.approval || !/^[0-9a-f]{64}$/.test(rule.approval)) return false;
+			return timingSafeEqual(signRule(projectRoot, rule, key), Buffer.from(rule.approval, "hex"));
+		});
+	}
+
+	async save(projectRoot: string, rule: PermissionRule): Promise<void> {
+		const projectDir = join(projectRoot, CONFIG_DIR_NAME);
+		mkdirSync(projectDir, { recursive: true, mode: 0o700 });
+		if (lstatSync(projectDir).isSymbolicLink())
+			throw new Error("The project configuration directory must not be a symlink");
+		const path = join(projectDir, "tool-permissions.json");
+		const release = await lockfile.lock(path, { realpath: false, retries: { retries: 5, minTimeout: 20 } });
+		try {
+			const key = this.readKey() ?? this.createKey();
+			const approval = signRule(projectRoot, rule, key).toString("hex");
+			const rules = loadPermissionRules(path).filter((existing) => existing.approval !== approval);
+			const staged = mkdtempSync(join(projectDir, ".tool-permissions-"));
+			try {
+				const next = join(staged, "rules.json");
+				writeFileSync(next, `${JSON.stringify([...rules, { ...rule, approval }], null, 2)}\n`, { mode: 0o600 });
+				renameSync(next, path);
+			} finally {
+				rmSync(staged, { recursive: true, force: true });
+			}
+		} finally {
+			await release();
+		}
+	}
+
+	private readKey(): Buffer | undefined {
+		try {
+			const key = readFileSync(this.keyPath);
+			if (key.length !== 32) throw new Error("Invalid tool permission approval key");
+			return key;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+			throw error;
+		}
+	}
+
+	private createKey(): Buffer {
+		const agentDir = dirname(this.keyPath);
+		mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+		const staged = mkdtempSync(join(agentDir, ".tool-permissions-"));
+		try {
+			const key = randomBytes(32);
+			const path = join(staged, "key");
+			writeFileSync(path, key, { mode: 0o600 });
+			try {
+				linkSync(path, this.keyPath);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+					const existing = this.readKey();
+					if (existing) return existing;
+				}
+				throw error;
+			}
+			return key;
+		} finally {
+			rmSync(staged, { recursive: true, force: true });
+		}
 	}
 }

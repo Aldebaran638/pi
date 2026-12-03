@@ -10,8 +10,11 @@ const PLAN_STATE = "collaboration-plan-state";
 export const QUESTION_TRANSCRIPT = "collaboration-question";
 const READ_TOOLS = new Set(["read", "find", "grep", "ls"]);
 const READ_COMMANDS = new Set(["pwd", "git --no-optional-locks -c core.fsmonitor=false status --short"]);
-const PLAN_PROMPT =
-	"Plan mode is active. Investigate without changing files. Use read, find, grep, ls or the exact Bash command 'pwd' or 'git --no-optional-locks -c core.fsmonitor=false status --short'. Ask the user via tool_use question.ask when needed. When the plan is ready, call tool_use plan.submit with the full Markdown plan, in its own tool batch. Wait for the user's approval before executing.";
+const PLAN_PROMPT = [
+	"Plan mode is active. Investigate without changing files. Use read, find, grep, ls or the exact Bash command 'pwd' or 'git --no-optional-locks -c core.fsmonitor=false status --short'.",
+	"Before submitting a plan, make sure you fully understand the user's requirements and have resolved every open question that affects the scope, behavior, or implementation. Investigate what you can resolve yourself. Use tool_use question.ask to clarify requirements or get decisions from the user. Wait for the answers and incorporate them before submitting. If a question is skipped or cancelled and the decision is still needed, keep the plan in progress.",
+	"Submit a complete plan that can be implemented as soon as the user approves it. Do not leave open questions, choices for the user to make later, or placeholders such as 'pending your decision' in the submitted plan. Call tool_use plan.submit with the full Markdown in its own tool batch. Wait for the user's approval before executing.",
+].join("\n\n");
 
 const QuestionParameters = Type.Object(
 	{
@@ -133,7 +136,7 @@ export class CollaborationControls {
 				"plan.submit",
 				{
 					description:
-						"Submit the entire final Markdown plan for user review. Use only in plan mode and call this tool alone.",
+						"Submit the complete Markdown plan for approval in plan mode. Resolve all open questions and decisions before calling this tool. The submitted plan must be ready to implement upon approval. Call this tool alone.",
 					parameters: Type.Object(
 						{ markdown: Type.String({ minLength: 1, maxLength: 65_536 }) },
 						{ additionalProperties: false },

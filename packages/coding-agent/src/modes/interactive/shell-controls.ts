@@ -7,10 +7,10 @@ import { BackgroundShell, type ShellJob } from "../../core/background-shell.ts";
 import type { ExtensionUIContext } from "../../core/extensions/index.ts";
 import {
 	evaluateToolPermission,
-	loadPermissionRules,
+	getPermissionProjectRoot,
 	type PermissionMode,
 	type PermissionRule,
-	savePermissionRule,
+	ProjectPermissionStore,
 	toolPermissionFingerprint,
 } from "../../core/tool-permissions.ts";
 import { createToolUse, type ToolUseAction } from "../../core/tool-use.ts";
@@ -35,7 +35,7 @@ const MODES = [
 
 export class ShellControls {
 	readonly collaboration: CollaborationControls;
-	private readonly rulesPath: string;
+	private readonly permissionStore: ProjectPermissionStore;
 	private readonly jobs: BackgroundShell;
 	private readonly ui: ExtensionUIContext;
 	private readonly sessionRules = new Map<string, PermissionRule[]>();
@@ -49,7 +49,7 @@ export class ShellControls {
 	constructor(agentDir: string, ui: ExtensionUIContext) {
 		this.ui = ui;
 		this.collaboration = new CollaborationControls(ui, () => this.refresh());
-		this.rulesPath = join(agentDir, "tool-permissions.json");
+		this.permissionStore = new ProjectPermissionStore(agentDir);
 		this.jobs = new BackgroundShell(
 			join(agentDir, "background-shell"),
 			() => this.refresh(),
@@ -61,6 +61,7 @@ export class ShellControls {
 		if (session !== this.session) this.queued.clear();
 		this.session = session;
 		const workspace = session.sessionManager.getCwd();
+		const projectRoot = getPermissionProjectRoot(workspace);
 		try {
 			this.jobs.restore(session.sessionId);
 			for (const entry of session.sessionManager.getEntries()) {
@@ -122,7 +123,7 @@ export class ShellControls {
 		session.setInteractiveHooks({
 			tool: createToolUse(actions),
 			approve: (tool, input, signal) => {
-				const task = this.approvals.then(() => this.approve(session, tool, input, signal));
+				const task = this.approvals.then(() => this.approve(session, projectRoot, tool, input, signal));
 				this.approvals = task.catch(() => undefined);
 				return task;
 			},
@@ -218,6 +219,7 @@ export class ShellControls {
 
 	private async approve(
 		session: AgentSession,
+		projectRoot: string,
 		outerTool: string,
 		outerInput: Record<string, unknown>,
 		signal?: AbortSignal,
@@ -239,21 +241,23 @@ export class ShellControls {
 		const sessionRules = this.sessionRules.get(session.sessionId) ?? [];
 		const planBlock = this.collaboration.checkPlanTool(session, outerTool, tool, input);
 		if (planBlock) return planBlock;
-		const rules = [...loadPermissionRules(this.rulesPath), ...sessionRules];
-		let decision = evaluateToolPermission({ workspace, tool, input }, rules, this.mode);
+		const rules = [...this.permissionStore.load(projectRoot), ...sessionRules];
+		const sessionId = session.sessionId;
+		let decision = evaluateToolPermission({ workspace, sessionId, tool, input }, rules, this.mode);
 		if (
 			outerTool !== tool &&
 			rules.some((rule) => rule.tool === outerTool && rule.decision === "deny") &&
-			evaluateToolPermission({ workspace, tool: outerTool, input: outerInput }, rules, "allow") === "deny"
+			evaluateToolPermission({ workspace, sessionId, tool: outerTool, input: outerInput }, rules, "allow") === "deny"
 		)
 			decision = "deny";
 		if (decision === "allow") return undefined;
 		if (decision === "deny") return `Permission denied for ${tool}`;
 		const match = toolPermissionFingerprint(input);
 		const choices = ["Deny", "Allow once", "Allow for this session", "Always allow in this project"];
+		const directory = workspace === projectRoot ? "" : `\nWorking directory: ${clean(workspace)}`;
 		// Render the complete operation on separate lines before asking for a decision.
 		const answer = await this.ui.select(
-			`Approval required for ${clean(tool)}\nProject: ${clean(workspace)}\nArguments: ${clean(match)}\nNo matching allow rule`,
+			`Approval required for ${clean(tool)}\nProject: ${clean(projectRoot)}${directory}\nArguments: ${clean(match)}\nNo matching allow rule`,
 			choices,
 			{ signal, blockedKind: "permission" },
 		);
@@ -261,11 +265,13 @@ export class ShellControls {
 		const rule: PermissionRule = { tool, workspace, match, decision: "allow" };
 		if (answer === choices[1]) return undefined;
 		if (answer === choices[2]) {
-			this.sessionRules.set(session.sessionId, [...sessionRules, rule]);
+			const grant = { ...rule, sessionId };
+			if (session.sessionManager.isPersisted()) await this.permissionStore.save(projectRoot, grant);
+			else this.sessionRules.set(sessionId, [...sessionRules, grant]);
 			return undefined;
 		}
 		if (answer === choices[3]) {
-			savePermissionRule(this.rulesPath, rule);
+			await this.permissionStore.save(projectRoot, rule);
 			return undefined;
 		}
 		const reason =

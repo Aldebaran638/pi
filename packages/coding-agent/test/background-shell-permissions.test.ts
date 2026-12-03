@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -7,8 +7,7 @@ import { BackgroundShell } from "../src/core/background-shell.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import {
 	evaluateToolPermission,
-	loadPermissionRules,
-	savePermissionRule,
+	ProjectPermissionStore,
 	toolPermissionFingerprint,
 } from "../src/core/tool-permissions.ts";
 import { ShellControls } from "../src/modes/interactive/shell-controls.ts";
@@ -56,16 +55,20 @@ describe("tool permissions", () => {
 		).toBe("allow");
 	});
 
-	it("immediately loads an exact project-scoped grant", () => {
-		const path = join(directory, "rules.json");
+	it("loads exact project grants and requires approval again when a rule changes", async () => {
+		const store = new ProjectPermissionStore(join(directory, "agent"));
 		const input = { command: "npm run check", cwd: "packages" };
-		savePermissionRule(path, {
-			workspace: directory,
-			tool: "shell.start",
-			decision: "allow",
-			match: toolPermissionFingerprint(input),
-		});
-		const rules = loadPermissionRules(path);
+		await Promise.all([
+			store.save(directory, {
+				workspace: directory,
+				tool: "shell.start",
+				decision: "allow",
+				match: toolPermissionFingerprint(input),
+			}),
+			store.save(directory, { tool: "bash", decision: "deny", match: "npm install" }),
+		]);
+		const rules = store.load(directory);
+		expect(rules).toHaveLength(2);
 		expect(evaluateToolPermission({ tool: "shell.start", workspace: directory, input }, rules, "ask")).toBe("allow");
 		expect(evaluateToolPermission({ tool: "shell.start", workspace: tmpdir(), input }, rules, "ask")).toBe("ask");
 		expect(
@@ -75,6 +78,50 @@ describe("tool permissions", () => {
 				"ask",
 			),
 		).toBe("ask");
+		const path = join(directory, ".pi", "tool-permissions.json");
+		writeFileSync(path, readFileSync(path, "utf8").replace("npm run check", "npm run build"));
+		expect(store.load(directory)).toMatchObject([{ tool: "bash", decision: "deny" }]);
+	});
+
+	it("remembers a grant when reopening its session and prompts in a different session", async () => {
+		mkdirSync(join(directory, ".git"));
+		writeFileSync(join(directory, ".git", "HEAD"), "ref: refs/heads/main\n");
+		const workspace = join(directory, "nested");
+		mkdirSync(workspace);
+		const sessionDir = join(directory, "sessions");
+		const agentDir = join(directory, "agent");
+		const original = SessionManager.create(workspace, sessionDir);
+		const select = vi.fn(async (_title: string, choices: string[]) => choices[2]);
+		const ui = createTestUiContext({ select });
+
+		async function runCommand(sessionManager: SessionManager) {
+			const harness = await createHarness({ sessionManager });
+			const controls = new ShellControls(agentDir, ui);
+			try {
+				await controls.attach(harness.session);
+				harness.setResponses([
+					fauxAssistantMessage(fauxToolCall("bash", { command: "printf approved" }), { stopReason: "toolUse" }),
+					fauxAssistantMessage("Done"),
+				]);
+				await harness.session.prompt("Run the command");
+				expect(getToolResult(harness, "bash").isError).toBe(false);
+			} finally {
+				await controls.shutdown(true);
+				harness.cleanup();
+			}
+		}
+
+		await runCommand(original);
+		expect(select).toHaveBeenCalledTimes(1);
+		const path = join(directory, ".pi", "tool-permissions.json");
+		expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject([{ sessionId: original.getSessionId() }]);
+		expect(existsSync(join(workspace, ".pi", "tool-permissions.json"))).toBe(false);
+		const sessionFile = original.getSessionFile();
+		if (!sessionFile) throw new Error("Expected a saved session");
+		await runCommand(SessionManager.open(sessionFile));
+		expect(select).toHaveBeenCalledTimes(1);
+		await runCommand(SessionManager.create(workspace, sessionDir));
+		expect(select).toHaveBeenCalledTimes(2);
 	});
 
 	it("stops the turn and records the reason when the user denies an approval", async () => {

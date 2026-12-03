@@ -130,7 +130,10 @@ describe("interactive plan and questions", () => {
 				(context, _options, _state, model) => {
 					expect(model.id).toBe("planner");
 					expect(harness.session.thinkingLevel).toBe("high");
-					expect(JSON.stringify(context.messages)).toContain("Plan mode is active");
+					const instructions = JSON.stringify(context.messages);
+					expect(instructions).toContain("Plan mode is active");
+					expect(instructions).toContain("Wait for the answers and incorporate them before submitting");
+					expect(instructions).toContain("Do not leave open questions, choices for the user to make later");
 					return fauxAssistantMessage(
 						fauxToolCall("tool_use", {
 							action: "question.ask",
