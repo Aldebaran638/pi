@@ -7,6 +7,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import {
@@ -146,6 +147,7 @@ import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, type LatestPiRelease } from "../../utils/version-check.ts";
 import { reportBug } from "./bug-report.ts";
 import { createChatViewport } from "./chat-viewport.ts";
+import { QUESTION_TRANSCRIPT, type QuestionTranscript } from "./collaboration-controls.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
@@ -200,6 +202,7 @@ import { getModelSearchText } from "./model-search.ts";
 import { ProgramResumeReporter } from "./program-resume-reporter.ts";
 import { type BlockedStatus, dialogBlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
 import { shareSession } from "./session-share.ts";
+import { ShellControls } from "./shell-controls.ts";
 import {
 	getAvailableThemes,
 	getAvailableThemesWithPaths,
@@ -2174,9 +2177,13 @@ export class InteractiveMode {
 	 */
 	private async bindCurrentSessionExtensions(): Promise<void> {
 		const uiContext = this.createExtensionUIContext();
-		await this.session.bindExtensions({
+		const session = this.session;
+		this.shellControls ??= new ShellControls(getAgentDir(), uiContext);
+		const controls = this.shellControls;
+		await session.bindExtensions({
 			uiContext,
 			mode: "tui",
+			beforeSessionStart: () => controls.attach(session),
 			abortHandler: () => {
 				this.restoreQueuedMessagesToEditor({ abort: true });
 			},
@@ -2978,7 +2985,7 @@ export class InteractiveMode {
 				this.ui.requestRender();
 			},
 			getEditorText: () => this.editor.getExpandedText?.() ?? this.editor.getText(),
-			editor: (title, prefill) => this.showExtensionEditor(title, prefill),
+			editor: (title, prefill, options) => this.showExtensionEditor(title, prefill, options),
 			addAutocompleteProvider: (factory) => {
 				this.autocompleteProviderWrappers.push(factory);
 				this.setupAutocompleteProvider();
@@ -3134,12 +3141,23 @@ export class InteractiveMode {
 	/**
 	 * Show a multi-line editor for extensions (with Ctrl+G support).
 	 */
-	private showExtensionEditor(title: string, prefill?: string): Promise<string | undefined> {
+	private showExtensionEditor(
+		title: string,
+		prefill?: string,
+		options?: ExtensionUIDialogOptions,
+	): Promise<string | undefined> {
 		return new Promise((resolve) => {
+			const signal = options?.signal;
+			if (signal?.aborted) {
+				resolve(undefined);
+				return;
+			}
 			const finish = (value: string | undefined) => {
+				signal?.removeEventListener("abort", onAbort);
 				this.removeExtensionDialog(editor);
 				resolve(value);
 			};
+			const onAbort = () => finish(undefined);
 			const editor = new ExtensionEditorComponent(
 				this.ui,
 				this.keybindings,
@@ -3151,6 +3169,7 @@ export class InteractiveMode {
 				this.settingsManager.getExternalEditorCommand(),
 			);
 			this.pushExtensionDialog(editor, dialogBlockedStatus("question", title));
+			signal?.addEventListener("abort", onAbort, { once: true });
 		});
 	}
 
@@ -3653,6 +3672,18 @@ export class InteractiveMode {
 				await this.shutdown();
 				return;
 			}
+			if (text === "/tasks" || text === "/permissions") {
+				this.editor.setText("");
+				if (text === "/tasks") await this.shellControls?.openTasks();
+				else await this.shellControls?.selectMode();
+				return;
+			}
+			if (text === "/plan" || text.startsWith("/plan ") || text === "/questions") {
+				this.editor.setText("");
+				if (text === "/questions") await this.shellControls?.collaboration.openQuestions();
+				else await this.shellControls?.collaboration.command(text.slice(5).trim());
+				return;
+			}
 
 			// Handle bash command (! for normal, !! for excluded from context)
 			if (text.startsWith("!")) {
@@ -3723,6 +3754,7 @@ export class InteractiveMode {
 
 		this.footer.invalidate();
 		this.programStatus.handleEvent(event);
+		this.shellControls?.onEvent(event);
 		// The session file, and with it the resume command, appears when the first prompt is written, which
 		// happens after its message_end reaches listeners. The reply's message_start or the run's end sees it.
 		if (event.type === "message_start" || event.type === "agent_settled") this.programResume?.reportIfNone();
@@ -4178,7 +4210,32 @@ export class InteractiveMode {
 	}
 
 	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): void {
-		const renderer = this.session.extensionRunner.getEntryRenderer(entry.customType);
+		const renderer =
+			entry.customType === QUESTION_TRANSCRIPT
+				? () => {
+						const record = entry.data as QuestionTranscript | undefined;
+						if (!record) return undefined;
+						if (record.stage === "asked") {
+							const label = record.delivery === "background" ? "Background question" : "Question";
+							return new Text(
+								`${theme.fg("accent", `${label}:`)} ${stripVTControlCharacters(record.question)}`,
+								this.outputPad,
+								0,
+							);
+						}
+						const { result } = record;
+						const answer =
+							result.status === "answered"
+								? result.answer
+								: result.status === "skipped"
+									? "Skipped by user"
+									: "Cancelled";
+						const label = theme.fg("accent", "Answer:");
+						const question =
+							record.delivery === "background" ? `${stripVTControlCharacters(record.question)}\n` : "";
+						return new Text(`${question}${label} ${stripVTControlCharacters(answer)}`, this.outputPad, 0);
+					}
+				: this.session.extensionRunner.getEntryRenderer(entry.customType);
 		if (!renderer) {
 			return;
 		}
@@ -4653,10 +4710,16 @@ export class InteractiveMode {
 	 * repaint the final frame while the process is exiting.
 	 */
 	private isShuttingDown = false;
+	private shellControls?: ShellControls;
 
 	private async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
+		if (this.shellControls && !(await this.shellControls.shutdown(options?.fromSignal ?? false))) {
+			this.isShuttingDown = false;
+			this.shutdownRequested = false;
+			return;
+		}
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
 		// dispatch and re-sends the signal if only its own listeners remain.
@@ -5545,6 +5608,7 @@ export class InteractiveMode {
 
 	private selectThinkingLevel(level: ThinkingLevel, persist: boolean): void {
 		try {
+			persist = persist && !this.shellControls?.collaboration.active;
 			this.session.setThinkingLevel(level, { persist });
 			this.footer.invalidate();
 			this.updateEditorBorderColor();
@@ -5727,6 +5791,7 @@ export class InteractiveMode {
 		this.showSelector((done) => {
 			const selectModel = async (model: Model<any>, persist: boolean) => {
 				try {
+					persist = persist && !this.shellControls?.collaboration.active;
 					await this.session.setModel(model, { persist });
 					this.updateAvailableProviderCount();
 					this.footer.invalidate();
@@ -6861,7 +6926,12 @@ export class InteractiveMode {
 		};
 
 		try {
-			await this.session.reload({ beforeSessionStart: restoreChatBeforeSessionStart });
+			await this.session.reload({
+				beforeSessionStart: async () => {
+					await this.shellControls?.attach(this.session);
+					restoreChatBeforeSessionStart();
+				},
+			});
 			restoreChatBeforeSessionStart();
 			this.keybindings.reload();
 			const activeHeader = this.customHeader ?? this.builtInHeader;

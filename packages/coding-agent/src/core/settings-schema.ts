@@ -230,6 +230,11 @@ const SkillsInputSchema = Type.Union(
 	{ description: "Local skill file paths or directories." },
 );
 
+const CollaborationProfileSchema = Type.Object({
+	model: Type.Optional(Type.String({ description: 'Model reference in "provider/model" form.' })),
+	thinkingLevel: Type.Optional(ModelThinkingLevelSchema),
+});
+
 export const SettingsSchema = Type.Object(
 	{
 		$schema: Type.Optional(Type.String({ description: "JSON Schema reference." })),
@@ -242,6 +247,12 @@ export const SettingsSchema = Type.Object(
 		defaultProvider: Type.Optional(Type.String()),
 		defaultModel: Type.Optional(Type.String()),
 		defaultThinkingLevel: Type.Optional(ModelThinkingLevelSchema),
+		collaboration: Type.Optional(
+			Type.Object({
+				plan: Type.Optional(CollaborationProfileSchema),
+				normal: Type.Optional(CollaborationProfileSchema),
+			}),
+		),
 		modelThinkingLevels: Type.Optional(
 			Type.Record(Type.String(), ModelThinkingLevelSchema, {
 				description: 'Per-model default thinking level overrides keyed by "provider/modelId".',

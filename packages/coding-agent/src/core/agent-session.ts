@@ -321,6 +321,15 @@ export interface ExtensionBindings {
 	abortHandler?: () => void;
 	shutdownHandler?: ShutdownHandler;
 	onError?: ExtensionErrorListener;
+	beforeSessionStart?: () => void | Promise<void>;
+}
+
+/** Capabilities installed by the interactive host for this session. */
+interface InteractiveSessionHooks {
+	tool: ToolDefinition;
+	approve(tool: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<string | undefined>;
+	takeNotice(): Pick<CustomMessage, "customType" | "content" | "display" | "details"> | undefined;
+	getPrompt(): string | undefined;
 }
 
 export type QueuedInputDisposition = "handled" | "queued";
@@ -470,6 +479,7 @@ export class AgentSession {
 
 	private _resourceLoader: ResourceLoader;
 	private _customTools: ToolDefinition[];
+	private _interactiveHooks?: InteractiveSessionHooks;
 	private _baseToolDefinitions: Map<string, ToolDefinition> = new Map();
 	private _cwd: string;
 	private _extensionRunnerRef?: { current?: ExtensionRunner };
@@ -717,7 +727,7 @@ export class AgentSession {
 	 * happens here instead of in wrappers.
 	 */
 	private _installAgentToolHooks(): void {
-		this.agent.beforeToolCall = (context) => this._beforeToolCall(context);
+		this.agent.beforeToolCall = (context, signal) => this._beforeToolCall(context, undefined, signal);
 		this.agent.afterToolCall = (context) => this._afterToolCall(context);
 	}
 
@@ -725,20 +735,22 @@ export class AgentSession {
 	private async _beforeToolCall(
 		{ toolCall, args }: BeforeToolCallContext,
 		parentToolCallId?: string,
+		signal?: AbortSignal,
 	): Promise<BeforeToolCallResult | undefined> {
 		const runner = this._extensionRunner;
-		if (!runner.hasHandlers("tool_call")) {
-			return undefined;
-		}
-
+		if (!this._interactiveHooks && !runner.hasHandlers("tool_call")) return undefined;
 		try {
-			return await runner.emitToolCall({
+			const input = args as Record<string, unknown>;
+			const result = await runner.emitToolCall({
 				type: "tool_call",
 				toolName: toolCall.name,
 				toolCallId: toolCall.id,
 				...(parentToolCallId ? { parentToolCallId } : {}),
-				input: args as Record<string, unknown>,
+				input,
 			});
+			if (result?.block) return result;
+			const reason = await this._interactiveHooks?.approve(toolCall.name, input, signal ?? this.agent.signal);
+			return reason ? { block: true, reason } : result;
 		} catch (err) {
 			if (err instanceof Error) {
 				throw err;
@@ -816,7 +828,7 @@ export class AgentSession {
 					tools: this._getCallableTools(),
 					assistantMessage,
 					context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
-					beforeToolCall: (context) => this._beforeToolCall(context, parentId),
+					beforeToolCall: (context, callSignal) => this._beforeToolCall(context, parentId, callSignal),
 					afterToolCall: (context) => this._afterToolCall(context, parentId),
 					signal,
 					onUpdate,
@@ -854,6 +866,8 @@ export class AgentSession {
 	private _installAgentRequestProjection(): void {
 		const previousPrepareRequest = this.agent.prepareRequest;
 		this.agent.prepareRequest = async (request, signal) => {
+			const notice = signal?.aborted ? undefined : this._interactiveHooks?.takeNotice();
+			if (notice) this._appendCustomMessage({ ...notice, role: "custom", timestamp: Date.now() });
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
 			const prepare = async () => {
@@ -1601,6 +1615,15 @@ export class AgentSession {
 		return this._toolDefinitions.get(name)?.definition;
 	}
 
+	isBuiltInTool(name: string): boolean {
+		return this._toolDefinitions.get(name)?.sourceInfo.source === "builtin";
+	}
+
+	setInteractiveHooks(hooks: InteractiveSessionHooks): void {
+		this._interactiveHooks = hooks;
+		this._refreshToolRegistry();
+	}
+
 	/**
 	 * Set active tools by name.
 	 * Only tools in the registry can be enabled. Unknown and hidden tool names are ignored.
@@ -2023,6 +2046,15 @@ export class AgentSession {
 
 		const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
 		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._baseSystemPromptOptions);
+		const interactivePrompt = this._interactiveHooks?.getPrompt();
+		if (interactivePrompt) {
+			result.systemPromptOptions.appendSystemPrompt = [
+				result.systemPromptOptions.appendSystemPrompt,
+				interactivePrompt,
+			]
+				.filter(Boolean)
+				.join("\n\n");
+		}
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
 		// loadout is authoritative, so a setActiveTools() call is not undone here.
@@ -2462,6 +2494,13 @@ export class AgentSession {
 				`Extension command "/${commandName}" cannot be queued. Use prompt() or execute the command when not streaming.`,
 			);
 		}
+	}
+
+	/** Append a transcript entry without adding a message to the model context. */
+	appendCustomEntry(customType: string, data?: unknown): void {
+		const entryId = this.sessionManager.appendCustomEntry(customType, data);
+		const entry = this.sessionManager.getEntry(entryId);
+		if (entry) this._emit({ type: "entry_appended", entry });
 	}
 
 	/**
@@ -3512,6 +3551,7 @@ export class AgentSession {
 
 		this._extensionsBound = true;
 		this._applyExtensionBindings(this._extensionRunner);
+		await bindings.beforeSessionStart?.();
 		await this._extensionRunner.emit(this._sessionStartEvent);
 		this._extensionRunner.reportUnhandledMcpServers();
 		await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
@@ -3639,13 +3679,7 @@ export class AgentSession {
 						});
 					});
 				},
-				appendEntry: (customType, data) => {
-					const entryId = this.sessionManager.appendCustomEntry(customType, data);
-					const entry = this.sessionManager.getEntry(entryId);
-					if (entry) {
-						this._emit({ type: "entry_appended", entry });
-					}
-				},
+				appendEntry: (customType, data) => this.appendCustomEntry(customType, data),
 				setSessionName: (name) => {
 					this.setSessionName(name);
 				},
@@ -3744,6 +3778,14 @@ export class AgentSession {
 				definition,
 				sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
 			})),
+			...(this._interactiveHooks
+				? [
+						{
+							definition: this._interactiveHooks.tool,
+							sourceInfo: createSyntheticSourceInfo("<tui:tool_use>", { source: "sdk" }),
+						},
+					]
+				: []),
 		].filter((tool) => this._isAllowedTool(tool.definition.name));
 		const definitionRegistry = new Map<string, ToolDefinitionEntry>(
 			Array.from(this._baseToolDefinitions.entries())
