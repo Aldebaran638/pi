@@ -9,6 +9,65 @@ afterEach(() => {
 	setKeybindings(new KeybindingsManager());
 });
 
+describe("CustomEditor shell navigation", () => {
+	it("leaves only after moving to the last input line, preserving the draft", () => {
+		const keybindings = new KeybindingsManager();
+		setKeybindings(keybindings);
+		const editor = new CustomEditor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme, keybindings);
+		const focusShell = vi.fn();
+		editor.onAction("app.shell.focus", focusShell);
+		editor.setText("first\nsecond");
+		editor.handleInput("\x1b[A");
+		editor.handleInput("\x1b[B");
+		expect(focusShell).not.toHaveBeenCalled();
+		editor.handleInput("\x1b[B");
+		expect(focusShell).toHaveBeenCalledTimes(1);
+		expect(editor.getText()).toBe("first\nsecond");
+	});
+
+	it("keeps Down in autocomplete and respects a configured shell key", async () => {
+		const keybindings = new KeybindingsManager({ "app.shell.focus": "ctrl+s" });
+		setKeybindings(keybindings);
+		const editor = new CustomEditor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme, keybindings);
+		const focusShell = vi.fn();
+		editor.onAction("app.shell.focus", focusShell);
+		editor.handleInput("\x1b[B");
+		expect(focusShell).not.toHaveBeenCalled();
+		editor.handleInput("\x13");
+		expect(focusShell).toHaveBeenCalledTimes(1);
+		keybindings.setUserBindings({});
+		editor.setAutocompleteProvider({
+			getSuggestions: async () => ({
+				items: [
+					{ value: "first", label: "first" },
+					{ value: "second", label: "second" },
+				],
+				prefix: "/",
+			}),
+			applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
+		});
+		editor.handleInput("/");
+		await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
+		editor.handleInput("\x1b[B");
+		expect(focusShell).toHaveBeenCalledTimes(1);
+	});
+
+	it("moves through wrapped visual lines before focusing shell", () => {
+		const keybindings = new KeybindingsManager();
+		setKeybindings(keybindings);
+		const editor = new CustomEditor(new TuiMainScreen(new VirtualTerminal(24, 20)), defaultEditorTheme, keybindings);
+		const focusShell = vi.fn();
+		editor.onAction("app.shell.focus", focusShell);
+		editor.setText("a long draft that wraps across several lines in the editor");
+		editor.handleInput("\x01");
+		editor.render(24);
+		editor.handleInput("\x1b[B");
+		expect(focusShell).not.toHaveBeenCalled();
+		for (let index = 0; index < 5 && focusShell.mock.calls.length === 0; index++) editor.handleInput("\x1b[B");
+		expect(focusShell).toHaveBeenCalledTimes(1);
+	});
+});
+
 describe("CustomEditor prompt history keybindings", () => {
 	it("gives an explicit history binding precedence over model cycling", () => {
 		const keybindings = new KeybindingsManager({

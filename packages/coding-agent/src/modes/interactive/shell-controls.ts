@@ -15,10 +15,20 @@ import {
 } from "../../core/tool-permissions.ts";
 import { createToolUse, type ToolUseAction } from "../../core/tool-use.ts";
 import { CollaborationControls } from "./collaboration-controls.ts";
+import { theme } from "./theme/theme.ts";
+
+const STATE_COLORS = { running: "warning", success: "success", failed: "error", stopped: "dim" } as const;
+const PERMISSION_COLORS = { strict: "success", ask: "accent", allow: "warning" } as const;
 
 const START = Type.Object(
 	{
-		name: Type.String({ minLength: 1, maxLength: 120 }),
+		name: Type.String({ minLength: 1, maxLength: 120, pattern: "\\S", description: "Short, user-facing task name" }),
+		description: Type.String({
+			minLength: 1,
+			maxLength: 500,
+			pattern: "\\S",
+			description: "Briefly explain the task's purpose and expected result",
+		}),
 		command: Type.String({ minLength: 1 }),
 		cwd: Type.Optional(Type.String()),
 	},
@@ -27,6 +37,7 @@ const START = Type.Object(
 const JOB = Type.Object({ id: Type.String() }, { additionalProperties: false });
 const NOTIFICATION = "background-shell-finished";
 const QUESTION_NOTIFICATION = "user-question-answered";
+const PERMISSION_MODE = "tool-permission-mode";
 const MODES = [
 	"Strict: explicit allows only",
 	"Ask: confirm unmatched tools",
@@ -44,6 +55,8 @@ export class ShellControls {
 	private mode: PermissionMode = "ask";
 	private leaving = false;
 	private pendingRefresh = false;
+	private taskPanel = false;
+	private taskFilter: "running" | "all" = "running";
 	private approvals = Promise.resolve<string | undefined>(undefined);
 
 	constructor(agentDir: string, ui: ExtensionUIContext) {
@@ -60,6 +73,12 @@ export class ShellControls {
 	async attach(session: AgentSession): Promise<void> {
 		if (session !== this.session) this.queued.clear();
 		this.session = session;
+		const record = session.sessionManager
+			.getEntries()
+			.findLast((entry) => entry.type === "custom" && entry.customType === PERMISSION_MODE);
+		// Session files are a trust boundary: accept only a recognized saved permission mode.
+		const saved = record?.type === "custom" ? (record.data as { mode?: unknown } | undefined)?.mode : undefined;
+		this.mode = saved === "strict" || saved === "ask" || saved === "allow" ? saved : "ask";
 		const workspace = session.sessionManager.getCwd();
 		const projectRoot = getPermissionProjectRoot(workspace);
 		try {
@@ -79,13 +98,15 @@ export class ShellControls {
 			[
 				"shell.start",
 				{
-					description: "Start a long-running command in the background and return its task ID immediately",
+					description:
+						"Start a long-running command in the background and return its task ID immediately. Supply a meaningful task name and brief description of its purpose and expected result.",
 					parameters: START,
-					execute: ({ name, command, cwd }) => {
+					execute: ({ name, description, command, cwd }) => {
 						const job = this.jobs.start(
 							session.sessionId,
 							{
 								name: String(name),
+								description: String(description),
 								command: String(command),
 								cwd: resolve(workspace, String(cwd ?? ".")),
 							},
@@ -166,8 +187,9 @@ export class ShellControls {
 	}
 
 	private refresh(): void {
-		this.ui.setStatus("background-shell", this.running ? `/tasks (${this.running})` : undefined);
-		this.ui.setStatus("tool-permissions", `Permissions: ${this.mode}`);
+		const running = this.running;
+		this.ui.setStatus("background-shell", theme.fg(running ? "warning" : "muted", `shell (${running})`));
+		this.ui.setStatus("tool-permissions", theme.fg(PERMISSION_COLORS[this.mode], `Permissions: ${this.mode}`));
 		if (this.pendingRefresh || this.leaving) return;
 		this.pendingRefresh = true;
 		setImmediate(() => {
@@ -285,58 +307,101 @@ export class ShellControls {
 	}
 
 	async selectMode(): Promise<void> {
+		const session = this.session;
+		if (!session) return;
 		const choice = await this.ui.select("Tool permissions (approval rules only; subprocesses are not sandboxed)", [
 			...MODES,
 		]);
-		if (choice === MODES[0]) this.mode = "strict";
-		if (choice === MODES[1]) this.mode = "ask";
-		if (choice === MODES[2]) this.mode = "allow";
+		if (session !== this.session || this.leaving) return;
+		const mode =
+			choice === MODES[0] ? "strict" : choice === MODES[1] ? "ask" : choice === MODES[2] ? "allow" : undefined;
+		if (!mode || mode === this.mode) return;
+		session.sessionManager.appendCustomEntry(PERMISSION_MODE, { mode });
+		this.mode = mode;
 		this.refresh();
 	}
 
 	async openTasks(): Promise<void> {
-		if (this.jobs.jobs.size === 0) {
-			this.ui.notify("No background shell tasks", "info");
-			return;
-		}
-		while (true) {
-			const job = await this.selectTask();
-			if (!job) return;
-			const stop = await this.viewTask(job);
-			if (stop && job.state === "running" && (await this.ui.confirm("Stop background task?", clean(job.name)))) {
-				this.jobs.stop(job.id);
+		if (this.taskPanel) return;
+		this.taskPanel = true;
+		this.taskFilter = "running";
+		try {
+			while (true) {
+				const job = await this.selectTask();
+				if (!job) return;
+				const stop = await this.viewTask(job);
+				if (stop && job.state === "running" && (await this.ui.confirm("Stop background task?", clean(job.name)))) {
+					this.jobs.stop(job.id);
+				}
 			}
+		} finally {
+			this.taskPanel = false;
+			this.refresh();
 		}
 	}
 
 	private async selectTask(): Promise<ShellJob | undefined> {
 		return await this.ui.custom<ShellJob | undefined>((tui, _theme, keybindings, done) => {
-			let selected = this.jobs.jobs.size - 1;
-			const tasks = () => [...this.jobs.jobs.values()];
+			const tasks = () =>
+				[...this.jobs.jobs.values()].filter((job) => this.taskFilter === "all" || job.state === "running");
+			let selectedId = tasks().at(-1)?.id;
 			const timer = setInterval(() => tui.requestRender(), 200);
 			return {
 				invalidate() {},
 				dispose() {
 					clearInterval(timer);
 				},
-				handleInput(data) {
+				handleInput: (data) => {
 					if (keybindings.matches(data, "tui.select.cancel")) return done(undefined);
-					if (keybindings.matches(data, "tui.select.confirm")) return done(tasks()[selected]);
-					if (keybindings.matches(data, "tui.select.up")) selected = Math.max(0, selected - 1);
-					if (keybindings.matches(data, "tui.select.down")) selected = Math.min(tasks().length - 1, selected + 1);
+					const list = tasks();
+					let selected = Math.max(
+						0,
+						list.findIndex((job) => job.id === selectedId),
+					);
+					if (keybindings.matches(data, "tui.select.confirm")) {
+						if (list[selected]) done(list[selected]);
+						return;
+					}
+					if (keybindings.matches(data, "app.shell.toggleCompleted")) {
+						this.taskFilter = this.taskFilter === "running" ? "all" : "running";
+						selectedId = tasks().at(-1)?.id;
+					} else {
+						if (keybindings.matches(data, "tui.select.up")) selected = Math.max(0, selected - 1);
+						if (keybindings.matches(data, "tui.select.down")) selected = Math.min(list.length - 1, selected + 1);
+						selectedId = list[selected]?.id;
+					}
 					tui.requestRender();
 				},
-				render(width) {
+				render: (width) => {
+					const list = tasks();
+					const selected = Math.max(
+						0,
+						list.findIndex((job) => job.id === selectedId),
+					);
+					selectedId = list[selected]?.id;
 					const start = Math.max(0, selected - 7);
-					const rows = tasks()
+					const rows = list
 						.slice(start, start + 8)
 						.map(
 							(job, index) =>
-								`${start + index === selected ? ">" : " "} ${job.state}  ${clean(job.name)}  ${job.id}`,
+								`${start + index === selected ? ">" : " "} ${theme.fg(STATE_COLORS[job.state], job.state)}  ${clean(job.name)}  ${job.id.slice(0, 8)}`,
 						);
-					return ["Background shell tasks", ...rows, "", "Select a task to view output"].map((row) =>
-						truncateToWidth(row, width),
-					);
+					const description = list[selected]?.description;
+					const detail = description ? wrapTextWithAnsi(clean(description), Math.max(1, width)).slice(0, 2) : [];
+					return [
+						theme.fg("accent", `Background shell tasks · ${this.taskFilter === "running" ? "running" : "all"}`),
+						...(rows.length
+							? rows
+							: [
+									this.taskFilter === "running"
+										? "No running background shell tasks"
+										: "No background shell tasks",
+								]),
+						"",
+						...detail,
+						"",
+						`${keybindings.getKeys("tui.select.confirm").join("/")} view  ${keybindings.getKeys("app.shell.toggleCompleted").join("/")} ${this.taskFilter === "running" ? "show completed" : "running only"}  ${keybindings.getKeys("tui.select.cancel").join("/")} back`,
+					].map((row) => truncateToWidth(row, width));
 				},
 			};
 		});
@@ -368,19 +433,21 @@ export class ShellControls {
 						lastOutput = job.output;
 						lines = wrapTextWithAnsi(`$ ${command}\n\n${clean(job.output)}`, Math.max(1, width));
 					}
-					const pageSize = Math.max(1, Math.min(16, tui.terminal.rows - 9));
+					const description = wrapTextWithAnsi(clean(job.description), Math.max(1, width)).slice(0, 2);
+					const pageSize = Math.max(1, Math.min(16, tui.terminal.rows - 9 - description.length));
 					scroll = Math.min(scroll, Math.max(0, lines.length - pageSize));
 					const end = lines.length - scroll;
 					const key = (id: "tui.select.confirm" | "tui.select.cancel") => keybindings.getKeys(id).join("/");
 					return [
 						`${clean(job.name)}  ${job.id}`,
-						`${job.state}  ${Math.floor(((job.finishedAt ?? Date.now()) - job.startedAt) / 1000)}s  ${job.error ?? job.signal ?? job.exitCode ?? ""}`,
+						...description,
+						`${theme.fg(STATE_COLORS[job.state], job.state)}  ${Math.floor(((job.finishedAt ?? Date.now()) - job.startedAt) / 1000)}s  ${clean(String(job.error ?? job.signal ?? job.exitCode ?? ""))}`,
 						`Directory: ${clean(job.cwd)}`,
 						"",
 						...lines.slice(Math.max(0, end - pageSize), end),
 						"",
 						`${lines.length > pageSize ? "↑↓ scroll  " : ""}${key("tui.select.cancel")} back${job.state === "running" ? `  ${key("tui.select.confirm")} stop` : ""}`,
-					].map((line) => truncateToWidth(clean(line), width));
+					].map((line) => truncateToWidth(line, width));
 				},
 			};
 		});

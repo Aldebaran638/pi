@@ -1,6 +1,8 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
 	type Component,
+	type Focusable,
+	getKeybindings,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 	truncateToWidth,
@@ -65,7 +67,14 @@ interface SessionStats {
  * Footer component that shows pwd, token stats, and context usage.
  * Computes token/context stats from session, gets git branch and extension statuses from provider.
  */
-export class FooterComponent implements Component {
+export class FooterComponent implements Component, Focusable {
+	focused = false;
+	readonly capturesViewportInput = true;
+	onShellOpen: (() => void) | undefined;
+	onQuestionsOpen: (() => void) | undefined;
+	onChange: (() => void) | undefined;
+	private selectedEntry: "background-shell" | "background-questions" = "background-shell";
+	onEditorFocus: ((data?: string) => void) | undefined;
 	sessionRefreshIcon = "";
 	sessionRefreshHovered = false;
 	onSessionRefresh: (() => void) | undefined;
@@ -85,6 +94,19 @@ export class FooterComponent implements Component {
 
 	setAutoCompactEnabled(enabled: boolean): void {
 		this.autoCompactEnabled = enabled;
+	}
+
+	handleInput(data: string): void {
+		const kb = getKeybindings();
+		if (kb.matches(data, "tui.select.confirm")) {
+			if (this.selectedEntry === "background-questions") this.onQuestionsOpen?.();
+			else this.onShellOpen?.();
+		} else if (kb.matches(data, "tui.select.up") || kb.matches(data, "tui.select.cancel")) this.onEditorFocus?.();
+		else if (kb.matches(data, "app.footer.next") || kb.matches(data, "app.footer.previous")) {
+			const next = this.selectedEntry === "background-shell" ? "background-questions" : "background-shell";
+			if (this.footerData.getExtensionStatuses().has(next)) this.selectedEntry = next;
+			this.onChange?.();
+		} else if (!kb.matches(data, "tui.select.down")) this.onEditorFocus?.(data);
 	}
 
 	/**
@@ -317,12 +339,18 @@ export class FooterComponent implements Component {
 		);
 		const lines = [pwdLine, dimStatsLeft + dimRemainder];
 
-		// Add extension statuses on a single line, sorted by key alphabetically
+		// Keep the navigable entries first, then sort other statuses by key.
 		const extensionStatuses = this.footerData.getExtensionStatuses();
 		if (extensionStatuses.size > 0) {
 			const sortedStatuses = Array.from(extensionStatuses.entries())
-				.sort(([a], [b]) => a.localeCompare(b))
-				.map(([, text]) => sanitizeStatusText(text));
+				.sort(([a], [b]) => {
+					const rank = (key: string) => (key === "background-shell" ? 0 : key === "background-questions" ? 1 : 2);
+					return rank(a) - rank(b) || a.localeCompare(b);
+				})
+				.map(([key, text]) => {
+					const status = sanitizeStatusText(text);
+					return key === this.selectedEntry && this.focused ? theme.inverse(` ${status} `) : status;
+				});
 			const statusLine = sortedStatuses.join(" ");
 			// Truncate to terminal width with dim ellipsis for consistency with footer style
 			lines.push(truncateToWidth(statusLine, width, theme.fg("dim", "...")));

@@ -5,6 +5,8 @@ import { type Static, Type } from "typebox";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionUIContext } from "../../core/extensions/index.ts";
 import type { ToolUseAction } from "../../core/tool-use.ts";
+import { type QuestionAnswer, QuestionComponent, type QuestionDraft } from "./components/question.ts";
+import { theme } from "./theme/theme.ts";
 
 const PLAN_STATE = "collaboration-plan-state";
 export const QUESTION_TRANSCRIPT = "collaboration-question";
@@ -32,16 +34,28 @@ const QuestionParameters = Type.Object(
 			),
 		),
 		delivery: Type.Optional(Type.Union([Type.Literal("foreground"), Type.Literal("background")])),
+		multiSelect: Type.Optional(
+			Type.Boolean({ description: "Allow multiple options to be selected. Default false." }),
+		),
 	},
 	{ additionalProperties: false },
 );
 type Question = Static<typeof QuestionParameters>;
-type Answer = { status: "answered"; answer: string; option?: number } | { status: "cancelled" | "skipped" };
+type Answer = QuestionAnswer;
 type AskedQuestion = Question & { id: string; delivery: NonNullable<Question["delivery"]> };
-type PendingQuestion = AskedQuestion & { sessionId: string; answer?: Answer };
+type PendingQuestion = AskedQuestion & {
+	sessionId: string;
+	answer?: Exclude<Answer, { status: "deferred" }>;
+	deferred?: boolean;
+	draft?: QuestionDraft;
+};
 export type QuestionTranscript =
 	| (AskedQuestion & { stage: "asked" })
-	| (Pick<AskedQuestion, "id" | "question" | "delivery"> & { stage: "resolved"; result: Answer });
+	| (Pick<AskedQuestion, "id" | "question" | "delivery"> & { stage: "deferred"; draft: QuestionDraft })
+	| (Pick<AskedQuestion, "id" | "question" | "delivery"> & {
+			stage: "resolved";
+			result: Exclude<Answer, { status: "deferred" }>;
+	  });
 type ModelSelection = { model?: string; thinkingLevel?: ThinkingLevel };
 type PlanState = {
 	active: boolean;
@@ -79,6 +93,19 @@ export class CollaborationControls {
 	async attach(session: AgentSession): Promise<void> {
 		this.session = session;
 		if (!this.states.has(session.sessionId)) {
+			for (const entry of session.sessionManager.getEntries()) {
+				if (entry.type !== "custom" || entry.customType !== QUESTION_TRANSCRIPT) continue;
+				const question = entry.data as QuestionTranscript;
+				if (question.stage === "asked" && question.delivery === "background") {
+					this.questions.set(question.id, { ...question, sessionId: session.sessionId });
+				} else if (question.stage === "deferred") {
+					const pending = this.questions.get(question.id);
+					if (pending) {
+						pending.deferred = true;
+						pending.draft = question.draft;
+					}
+				} else if (question.stage === "resolved") this.questions.delete(question.id);
+			}
 			const record = session.sessionManager
 				.getEntries()
 				.findLast((entry) => entry.type === "custom" && entry.customType === PLAN_STATE);
@@ -87,7 +114,10 @@ export class CollaborationControls {
 			const profile = session.settingsManager.getSettings().collaboration;
 			try {
 				if (!saved) {
-					await this.applySelection(session, profile?.normal);
+					const hasConversation = session.sessionManager.getEntries().some((entry) => entry.type === "message");
+					// A resumed conversation already has its effective model and thinking level from the transcript.
+					if (!hasConversation) await this.applySelection(session, profile?.normal);
+					this.save(session);
 				}
 			} catch (error) {
 				this.ui.notify(String(error), "error");
@@ -104,7 +134,7 @@ export class CollaborationControls {
 				"question.ask",
 				{
 					description:
-						"Ask one question. Supply options for single choice, omit them for an open question. Foreground waits; background returns an ID and delivers the answer later.",
+						"Ask one question. Supply options for single choice, set multiSelect true for multiple choices, or omit options for an open question. Users can also write a custom answer. Foreground waits; background returns an ID and delivers the answer later.",
 					parameters: QuestionParameters,
 					execute: async (input, signal) => {
 						const params = input as Question;
@@ -228,10 +258,13 @@ export class CollaborationControls {
 			while (session === this.session) {
 				const pending = this.pending(session);
 				if (!pending.length) {
-					this.ui.notify("No pending background questions in this session", "info");
+					await this.ui.select("Background questions", ["No pending questions"]);
 					return;
 				}
-				const labels = pending.map((question, index) => `${index + 1}. ${safeText(question.question)}`);
+				const labels = pending.map(
+					(question, index) =>
+						`${index + 1}. ${safeText(question.question)}${question.deferred ? " (answer later)" : ""}`,
+				);
 				const choice = await this.ui.select("Background questions", labels);
 				const question = pending[labels.indexOf(choice ?? "")];
 				if (!question || session !== this.session) return;
@@ -239,6 +272,12 @@ export class CollaborationControls {
 				if (session !== this.session || this.closed) return;
 				if (answer.status === "cancelled") continue;
 				this.recordAnswer(session, question, answer);
+				if (answer.status === "deferred") {
+					question.deferred = true;
+					question.draft = answer.draft;
+					this.updateStatus();
+					continue;
+				}
 				question.answer = answer;
 				const plan = this.state(session).plan;
 				if (answer.status === "answered" && plan && this.state(session).active) {
@@ -284,6 +323,16 @@ export class CollaborationControls {
 	}
 
 	private recordAnswer(session: AgentSession, { id, question, delivery }: AskedQuestion, result: Answer): void {
+		if (result.status === "deferred") {
+			session.appendCustomEntry(QUESTION_TRANSCRIPT, {
+				id,
+				question,
+				delivery,
+				stage: "deferred",
+				draft: result.draft,
+			} satisfies QuestionTranscript);
+			return;
+		}
 		session.appendCustomEntry(QUESTION_TRANSCRIPT, {
 			id,
 			question,
@@ -293,25 +342,12 @@ export class CollaborationControls {
 		} satisfies QuestionTranscript);
 	}
 
-	private async ask(question: Question, signal?: AbortSignal): Promise<Answer> {
-		const title = safeText(question.question);
-		const skip = "Skip question";
-		const other = question.options ? "Write my own answer" : "Write an answer";
-		const labels =
-			question.options?.map(
-				(option, index) =>
-					`${index + 1}. ${safeText(option.label)}${option.description ? ` — ${safeText(option.description)}` : ""}`,
-			) ?? [];
-		const choice = await this.ui.select(title, [...labels, other, skip], { signal });
-		if (signal?.aborted || choice === undefined) return { status: "cancelled" };
-		if (choice === skip) return { status: "skipped" };
-		if (choice === other) {
-			const answer = (await this.ui.editor(title, "", { signal }))?.trim();
-			return answer && !signal?.aborted ? { status: "answered", answer } : { status: "cancelled" };
-		}
-		const option = labels.indexOf(choice);
-		const selected = question.options?.[option];
-		return selected ? { status: "answered", answer: selected.label, option: option + 1 } : { status: "cancelled" };
+	private async ask(question: Question & { draft?: QuestionDraft }, signal?: AbortSignal): Promise<Answer> {
+		if (signal?.aborted) return { status: "cancelled" };
+		return this.ui.custom<Answer>(
+			(tui, _theme, _keybindings, done) => new QuestionComponent(tui, question, done, signal, question.draft),
+			{ blocked: { kind: "question", message: safeText(question.question) } },
+		);
 	}
 
 	private async review(session: AgentSession, manual: boolean): Promise<void> {
@@ -478,7 +514,7 @@ export class CollaborationControls {
 	private updateStatus(): void {
 		this.ui.setStatus("collaboration-mode", this.active ? "Plan" : undefined);
 		const pending = this.session ? this.pending(this.session).length : 0;
-		this.ui.setStatus("background-questions", pending ? `/questions (${pending})` : undefined);
+		this.ui.setStatus("background-questions", theme.fg(pending ? "warning" : "muted", `questions (${pending})`));
 	}
 }
 

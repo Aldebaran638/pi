@@ -11,6 +11,7 @@ export interface ShellJob {
 	id: string;
 	sessionId: string;
 	name: string;
+	description: string;
 	command: string;
 	cwd: string;
 	startedAt: number;
@@ -57,7 +58,11 @@ export class BackgroundShell {
 		}
 	}
 
-	start(sessionId: string, input: { name: string; command: string; cwd: string }, shellPath?: string): ShellJob {
+	start(
+		sessionId: string,
+		input: { name: string; description: string; command: string; cwd: string },
+		shellPath?: string,
+	): ShellJob {
 		const job: ShellJob = {
 			id: randomUUID(),
 			sessionId,

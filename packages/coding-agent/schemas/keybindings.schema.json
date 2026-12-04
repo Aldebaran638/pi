@@ -195,6 +195,26 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Scroll viewport to bottom"
     },
+    "app.shell.focus": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Focus shell tasks from the bottom of the editor"
+    },
+    "app.shell.toggleCompleted": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Show or hide completed shell tasks"
+    },
+    "app.question.toggle": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Toggle question option"
+    },
+    "app.footer.next": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Select next footer entry"
+    },
+    "app.footer.previous": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Select previous footer entry"
+    },
     "app.interrupt": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Cancel or abort"

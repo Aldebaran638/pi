@@ -2850,6 +2850,7 @@ export class InteractiveMode {
 			| ((tui: TUI, thm: Theme, footerData: ReadonlyFooterDataProvider) => Component & { dispose?(): void })
 			| undefined,
 	): void {
+		if (this.footer.focused) this.ui.setFocus(this.editor);
 		// Dispose existing custom footer
 		if (this.customFooter?.dispose) {
 			this.customFooter.dispose();
@@ -3391,6 +3392,28 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private setupKeyHandlers(): void {
+		this.defaultEditor.onAction("app.shell.focus", () => {
+			if (!this.shellControls || this.customFooter || this.ui.hasOverlay()) return;
+			if (this.renderer.getFocusedComponent() !== this.editor) return;
+			this.ui.setFocus(this.footer);
+			this.ui.requestRender();
+		});
+		this.footer.onEditorFocus = (data) => {
+			this.ui.setFocus(this.editor);
+			if (data) this.editor.handleInput(data);
+			this.ui.requestRender();
+		};
+		this.footer.onShellOpen = () => {
+			this.footer.onEditorFocus?.();
+			void this.shellControls?.openTasks().catch((error: unknown) => this.showError(String(error)));
+		};
+		this.footer.onChange = () => this.ui.requestRender();
+		this.footer.onQuestionsOpen = () => {
+			this.footer.onEditorFocus?.();
+			void this.shellControls?.collaboration
+				.openQuestions()
+				.catch((error: unknown) => this.showError(String(error)));
+		};
 		// Set up handlers on defaultEditor - they use this.editor for text access
 		// so they work correctly regardless of which editor is active
 		this.defaultEditor.onEscape = () => {
@@ -4223,6 +4246,12 @@ export class InteractiveMode {
 								0,
 							);
 						}
+						if (record.stage === "deferred")
+							return new Text(
+								`${theme.fg("accent", "Answer later:")} ${stripVTControlCharacters(record.question)}`,
+								this.outputPad,
+								0,
+							);
 						const { result } = record;
 						const answer =
 							result.status === "answered"

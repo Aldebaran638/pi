@@ -91,6 +91,17 @@ export class CustomEditor extends Editor {
 			return;
 		}
 
+		const focusShell = this.actionHandlers.get("app.shell.focus");
+		if (focusShell && this.keybindings.matches(data, "app.shell.focus") && !this.isShowingAutocomplete()) {
+			const before = this.getCursor();
+			const text = this.getText();
+			// Let vertical movement and history finish before leaving the editor at its bottom edge.
+			if (this.keybindings.matches(data, "tui.editor.cursorDown")) super.handleInput(data);
+			const after = this.getCursor();
+			if (before.line === after.line && before.col === after.col && text === this.getText()) focusShell();
+			return;
+		}
+
 		// Selection page keys move an open autocomplete menu before app actions run.
 		// This lets users bind Ctrl+V even though it pastes images by default.
 		if (
@@ -160,6 +171,7 @@ export class CustomEditor extends Editor {
 				action !== "app.interrupt" &&
 				action !== "app.exit" &&
 				action !== "app.message.followUp" &&
+				action !== "app.shell.focus" &&
 				this.keybindings.matches(data, action)
 			) {
 				handler();

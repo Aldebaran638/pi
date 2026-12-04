@@ -24,6 +24,11 @@ export function useWindowsKeybindings(
 const windowsKeybindings = useWindowsKeybindings();
 
 const APP_KEYBINDINGS = {
+	"app.shell.focus": { defaultKeys: "down", description: "Focus shell tasks from the bottom of the editor" },
+	"app.shell.toggleCompleted": { defaultKeys: "tab", description: "Show or hide completed shell tasks" },
+	"app.question.toggle": { defaultKeys: "space", description: "Toggle question option" },
+	"app.footer.next": { defaultKeys: ["right", "tab", "down"], description: "Select next footer entry" },
+	"app.footer.previous": { defaultKeys: ["left", "shift+tab"], description: "Select previous footer entry" },
 	"app.interrupt": { defaultKeys: "escape", description: "Cancel or abort" },
 	"app.clear": { defaultKeys: "ctrl+c", description: "Clear editor" },
 	"app.exit": { defaultKeys: "ctrl+d", description: "Exit when editor is empty" },
@@ -180,6 +185,10 @@ declare module "@earendil-works/pi-tui" {
 
 export const KEYBINDINGS = {
 	...TUI_KEYBINDINGS,
+	"tui.select.cancel": {
+		...TUI_KEYBINDINGS["tui.select.cancel"],
+		defaultKeys: "escape",
+	},
 	"tui.editor.undo": {
 		...TUI_KEYBINDINGS["tui.editor.undo"],
 		defaultKeys: process.platform === "win32" ? "ctrl+z" : windowsKeybindings ? "alt+z" : "ctrl+-",

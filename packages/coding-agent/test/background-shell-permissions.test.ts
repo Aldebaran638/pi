@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BackgroundShell } from "../src/core/background-shell.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import {
@@ -11,9 +11,11 @@ import {
 	toolPermissionFingerprint,
 } from "../src/core/tool-permissions.ts";
 import { ShellControls } from "../src/modes/interactive/shell-controls.ts";
+import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { createHarness, createTestUiContext, getToolResult } from "./suite/harness.ts";
 
 let directory: string;
+beforeAll(() => initTheme("dark"));
 beforeEach(() => {
 	directory = mkdtempSync(join(tmpdir(), "pi-shell-test-"));
 });
@@ -180,11 +182,11 @@ describe.skipIf(process.platform === "win32")("background shell", () => {
 					[
 						fauxToolCall("tool_use", {
 							action: "shell.start",
-							input: { name: "First job", command: "sleep 0.1" },
+							input: { name: "First job", description: "Wait briefly", command: "sleep 0.1" },
 						}),
 						fauxToolCall("tool_use", {
 							action: "shell.start",
-							input: { name: "Second job", command: "sleep 0.3" },
+							input: { name: "Second job", description: "Wait a little longer", command: "sleep 0.3" },
 						}),
 					],
 					{ stopReason: "toolUse" },
@@ -239,6 +241,7 @@ describe.skipIf(process.platform === "win32")("background shell", () => {
 						action: "shell.start",
 						input: {
 							name: "Esc test",
+							description: "Wait for a release file and report the result",
 							command: "while ! test -f release-shell-task; do sleep 0.05; done; printf result",
 						},
 					}),
@@ -294,7 +297,11 @@ describe.skipIf(process.platform === "win32")("background shell", () => {
 				fauxAssistantMessage(
 					fauxToolCall("tool_use", {
 						action: "shell.start",
-						input: { name: "Long task", command: "sleep 0.3; printf result" },
+						input: {
+							name: "Long task",
+							description: "Wait and print a result",
+							command: "sleep 0.3; printf result",
+						},
 					}),
 					{ stopReason: "toolUse" },
 				),
@@ -339,6 +346,7 @@ describe.skipIf(process.platform === "win32")("background shell", () => {
 		const shell = new BackgroundShell(directory, () => {}, storageError);
 		const job = shell.start("original", {
 			name: "Probe",
+			description: "Collect both output streams and a nonzero exit code",
 			cwd: directory,
 			command: "printf out; sleep 0.2; printf err >&2; exit 7",
 		});
@@ -353,6 +361,7 @@ describe.skipIf(process.platform === "win32")("background shell", () => {
 			expect(restored.jobs.size).toBe(0);
 			restored.restore("original");
 			expect(restored.jobs.get(job.id)?.state).toBe("failed");
+			expect(restored.jobs.get(job.id)?.description).toBe(job.description);
 			restored.markReported([job.id]);
 			expect(storageError).not.toHaveBeenCalled();
 		} finally {
@@ -366,8 +375,18 @@ describe.skipIf(process.platform === "win32")("background shell", () => {
 			() => {},
 			() => {},
 		);
-		const missing = shell.start("session", { name: "Missing", cwd: join(directory, "missing"), command: "pwd" });
-		const running = shell.start("session", { name: "Slow", cwd: directory, command: "sleep 60" });
+		const missing = shell.start("session", {
+			name: "Missing",
+			description: "Try a missing directory",
+			cwd: join(directory, "missing"),
+			command: "pwd",
+		});
+		const running = shell.start("session", {
+			name: "Slow",
+			description: "Wait for interruption",
+			cwd: directory,
+			command: "sleep 60",
+		});
 		try {
 			shell.stop(running.id);
 			await vi.waitFor(() => expect(running.state).toBe("stopped"));

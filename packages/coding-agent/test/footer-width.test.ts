@@ -1,9 +1,10 @@
-import { visibleWidth } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, it } from "vitest";
+import { setKeybindings, visibleWidth } from "@earendil-works/pi-tui";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../src/core/agent-session.ts";
 import type { ReadonlyFooterDataProvider } from "../src/core/footer-data-provider.ts";
+import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { FooterComponent, formatCwdForFooter } from "../src/modes/interactive/components/footer.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 type AssistantUsage = {
@@ -120,6 +121,55 @@ describe("formatCwdForFooter", () => {
 describe("FooterComponent width handling", () => {
 	beforeAll(() => {
 		initTheme(undefined, false);
+	});
+
+	it("highlights the entire shell entry and returns input focus without losing typed data", () => {
+		setKeybindings(new KeybindingsManager());
+		const data = createFooterData(1);
+		const label = theme.fg("warning", "shell (1)");
+		data.getExtensionStatuses = () =>
+			new Map([
+				["background-shell", label],
+				["tool-permissions", "Permissions: ask"],
+			]);
+		const footer = new FooterComponent(createSession({ sessionName: "" }), data);
+		footer.focused = true;
+		expect(footer.render(80)[2]).toContain(theme.inverse(` ${label} `));
+		for (const line of footer.render(8)) expect(visibleWidth(line)).toBeLessThanOrEqual(8);
+		footer.onShellOpen = vi.fn();
+		footer.onEditorFocus = vi.fn();
+		footer.handleInput("\r");
+		expect(footer.onShellOpen).toHaveBeenCalledTimes(1);
+		footer.handleInput("\x1b[A");
+		footer.handleInput("\x1b");
+		expect(footer.onEditorFocus).toHaveBeenCalledTimes(2);
+		footer.handleInput("draft");
+		expect(footer.onEditorFocus).toHaveBeenLastCalledWith("draft");
+	});
+
+	it("navigates between shell and background questions using configurable footer bindings", () => {
+		setKeybindings(new KeybindingsManager({ "app.footer.next": "ctrl+n", "app.footer.previous": "ctrl+p" }));
+		const data = createFooterData(1);
+		data.getExtensionStatuses = () =>
+			new Map([
+				["background-questions", theme.fg("warning", "questions (2)")],
+				["background-shell", "shell (0)"],
+			]);
+		const footer = new FooterComponent(createSession({ sessionName: "" }), data);
+		footer.focused = true;
+		footer.onShellOpen = vi.fn();
+		footer.onQuestionsOpen = vi.fn();
+		footer.onChange = vi.fn();
+		expect(stripAnsi(footer.render(80)[2])).toMatch(/^ shell \(0\).*questions \(2\)/);
+		footer.handleInput("\x0e");
+		expect(footer.render(80)[2]).toContain(theme.inverse(` ${theme.fg("warning", "questions (2)")} `));
+		footer.handleInput("\r");
+		expect(footer.onQuestionsOpen).toHaveBeenCalledTimes(1);
+		footer.handleInput("\x10");
+		footer.handleInput("\r");
+		expect(footer.onShellOpen).toHaveBeenCalledTimes(1);
+		expect(footer.onChange).toHaveBeenCalledTimes(2);
+		setKeybindings(new KeybindingsManager());
 	});
 
 	it("keeps all lines within width for wide session names", () => {

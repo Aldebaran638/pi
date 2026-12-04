@@ -1,10 +1,83 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { describe, expect, it, vi } from "vitest";
+import { setKeybindings, TuiMainScreen } from "@earendil-works/pi-tui";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import type { ExtensionUIContext } from "../src/core/extensions/types.ts";
+import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { QUESTION_TRANSCRIPT, type QuestionTranscript } from "../src/modes/interactive/collaboration-controls.ts";
 import { ShellControls } from "../src/modes/interactive/shell-controls.ts";
+import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { createHarness, createTestUiContext, getToolResult } from "./suite/harness.ts";
 
+function answerQuestion(keys: string[]): ExtensionUIContext["custom"] {
+	return async (factory) =>
+		new Promise((resolve, reject) => {
+			const kb = new KeybindingsManager();
+			setKeybindings(kb);
+			Promise.resolve(factory(new TuiMainScreen(new VirtualTerminal()), theme, kb, resolve)).then((component) => {
+				component.render(80);
+				for (const key of keys) component.handleInput?.(key);
+			}, reject);
+		});
+}
+
 describe("interactive plan and questions", () => {
+	beforeAll(() => initTheme("dark"));
+	it.each(["foreground", "background"] as const)(
+		"records multiple choices and custom text for a %s question",
+		async (delivery) => {
+			const harness = await createHarness();
+			const controls = new ShellControls(
+				harness.tempDir,
+				createTestUiContext({
+					select: async (_title, options) => options[0],
+					custom: answerQuestion([" ", "\x1b[B", " ", "\x1b[B", "\r", "Also include tests", "\r", "\r"]),
+				}),
+			);
+			try {
+				await controls.attach(harness.session);
+				harness.setResponses([
+					fauxAssistantMessage(
+						fauxToolCall("tool_use", {
+							action: "question.ask",
+							input: {
+								question: "What should ship?",
+								delivery,
+								multiSelect: true,
+								options: [{ label: "UI" }, { label: "API" }],
+							},
+						}),
+						{ stopReason: "toolUse" },
+					),
+					fauxAssistantMessage("Continuing"),
+				]);
+				await harness.session.prompt("Ask about scope");
+				if (delivery === "background") await controls.collaboration.openQuestions();
+				const result = {
+					status: "answered",
+					answer: "UI\nAPI\nAlso include tests",
+					options: [1, 2],
+					customAnswer: "Also include tests",
+				};
+				expect(
+					harness.sessionManager
+						.getEntries()
+						.filter((entry) => entry.type === "custom" && entry.customType === QUESTION_TRANSCRIPT),
+				).toMatchObject([
+					{ data: { stage: "asked", multiSelect: true, delivery } },
+					{ data: { stage: "resolved", result } },
+				]);
+				if (delivery === "foreground")
+					expect(getToolResult(harness, "tool_use").content).toEqual([
+						{ type: "text", text: JSON.stringify(result) },
+					]);
+				else expect(controls.collaboration.answers(harness.session, new Set())).toMatchObject([result]);
+			} finally {
+				await controls.shutdown(true);
+				harness.cleanup();
+			}
+		},
+	);
 	it("defaults to leaving the plan unapproved and invalidates it on new user input", async () => {
 		const harness = await createHarness();
 		const review = vi.fn(async (_title: string, options: string[]) => options[0]);
@@ -49,7 +122,7 @@ describe("interactive plan and questions", () => {
 				}
 				return options[0];
 			},
-			editor: async () => "Use the blue option",
+			custom: answerQuestion(["Use the blue option", "\r"]),
 		});
 		const controls = new ShellControls(harness.tempDir, ui);
 		const unsubscribe = harness.session.subscribe((event) => controls.onEvent(event));
@@ -121,7 +194,10 @@ describe("interactive plan and questions", () => {
 			});
 			return options[0];
 		});
-		const controls = new ShellControls(harness.tempDir, createTestUiContext({ select: choose }));
+		const controls = new ShellControls(
+			harness.tempDir,
+			createTestUiContext({ select: choose, custom: answerQuestion(["\r"]) }),
+		);
 		const unsubscribe = harness.session.subscribe((event) => controls.onEvent(event));
 		const sessionId = harness.session.sessionId;
 		try {
@@ -227,7 +303,7 @@ describe("interactive plan and questions", () => {
 		const harness = await createHarness();
 		const ui = createTestUiContext({
 			select: async (_title, options) => options[0],
-			editor: async () => "My own\nmultiline answer",
+			custom: answerQuestion(["My own", "\x1b[13;2u", "multiline answer", "\r"]),
 		});
 		const controls = new ShellControls(harness.tempDir, ui);
 		const unsubscribe = harness.session.subscribe((event) => controls.onEvent(event));
