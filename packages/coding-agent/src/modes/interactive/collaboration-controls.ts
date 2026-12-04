@@ -4,9 +4,8 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type Static, Type } from "typebox";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionUIContext } from "../../core/extensions/index.ts";
+import type { QuestionAnswer, QuestionDraft, QuestionHandler } from "../../core/questions.ts";
 import type { ToolUseAction } from "../../core/tool-use.ts";
-import { type QuestionAnswer, QuestionComponent, type QuestionDraft } from "./components/question.ts";
-import { theme } from "./theme/theme.ts";
 
 const PLAN_STATE = "collaboration-plan-state";
 export const QUESTION_TRANSCRIPT = "collaboration-question";
@@ -64,9 +63,15 @@ type PlanState = {
 	plan?: { id: string; markdown: string; stale?: boolean };
 };
 
+/** The ordinary dialogs and status updates used alongside the question handler. */
+export type CollaborationUIContext = Pick<ExtensionUIContext, "select" | "editor" | "notify"> & {
+	setStatus(key: string, text: string | undefined, tone?: "warning" | "muted"): void;
+};
+
 export class CollaborationControls {
-	private readonly ui: ExtensionUIContext;
+	private readonly ui: CollaborationUIContext;
 	private readonly changed: () => void;
+	private readonly askQuestion: QuestionHandler;
 	private readonly states = new Map<string, PlanState>();
 	private readonly questions = new Map<string, PendingQuestion>();
 	private readonly offered = new Set<string>();
@@ -77,9 +82,10 @@ export class CollaborationControls {
 	private foreground = false;
 	private closed = false;
 
-	constructor(ui: ExtensionUIContext, changed: () => void) {
+	constructor(ui: CollaborationUIContext, changed: () => void, askQuestion: QuestionHandler) {
 		this.ui = ui;
 		this.changed = changed;
+		this.askQuestion = askQuestion;
 	}
 
 	get active(): boolean {
@@ -342,12 +348,24 @@ export class CollaborationControls {
 		} satisfies QuestionTranscript);
 	}
 
-	private async ask(question: Question & { draft?: QuestionDraft }, signal?: AbortSignal): Promise<Answer> {
+	private async ask(question: AskedQuestion & { draft?: QuestionDraft }, signal?: AbortSignal): Promise<Answer> {
 		if (signal?.aborted) return { status: "cancelled" };
-		return this.ui.custom<Answer>(
-			(tui, _theme, _keybindings, done) => new QuestionComponent(tui, question, done, signal, question.draft),
-			{ blocked: { kind: "question", message: safeText(question.question) } },
+		const canDefer = question.delivery === "background";
+		const answer = await this.askQuestion(
+			{
+				id: question.id,
+				question: question.question,
+				options: question.options,
+				multiSelect: question.multiSelect ?? false,
+				canDefer,
+				draft: question.draft,
+			},
+			signal,
 		);
+		if (signal?.aborted) return { status: "cancelled" };
+		// Deferring a foreground tool would end its wait without retaining a pending question.
+		if (answer.status === "deferred" && !canDefer) throw new Error("Foreground questions cannot be deferred");
+		return answer;
 	}
 
 	private async review(session: AgentSession, manual: boolean): Promise<void> {
@@ -514,7 +532,7 @@ export class CollaborationControls {
 	private updateStatus(): void {
 		this.ui.setStatus("collaboration-mode", this.active ? "Plan" : undefined);
 		const pending = this.session ? this.pending(this.session).length : 0;
-		this.ui.setStatus("background-questions", theme.fg(pending ? "warning" : "muted", `questions (${pending})`));
+		this.ui.setStatus("background-questions", `questions (${pending})`, pending ? "warning" : "muted");
 	}
 }
 

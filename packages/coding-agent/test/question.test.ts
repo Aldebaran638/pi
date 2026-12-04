@@ -11,7 +11,10 @@ const up = "\x1b[A";
 const enter = "\r";
 const escapeKey = "\x1b";
 const prompt = {
+	id: "question-test",
 	question: "Which features?",
+	multiSelect: false,
+	canDefer: false,
 	options: [{ label: "First", description: "Keep this reference visible" }, { label: "Second" }],
 };
 
@@ -35,7 +38,7 @@ describe("question component", () => {
 
 	it("defers a background choice with its selections and custom draft", () => {
 		const tui = new TuiMainScreen(new VirtualTerminal());
-		const question = { ...prompt, delivery: "background" as const, multiSelect: true };
+		const question = { ...prompt, canDefer: true, multiSelect: true };
 		const done = vi.fn();
 		const component = new QuestionComponent(tui, question, done);
 		for (const key of [" ", down, down, enter, "draft", escapeKey, down, down, down, enter])
@@ -45,11 +48,11 @@ describe("question component", () => {
 			draft: { selectedOptions: [0], customAnswer: "", text: "draft" },
 		});
 		const resumed = vi.fn();
-		const restored = new QuestionComponent(tui, question, resumed, undefined, {
-			selectedOptions: [0],
-			customAnswer: "",
-			text: "draft",
-		});
+		const restored = new QuestionComponent(
+			tui,
+			{ ...question, draft: { selectedOptions: [0], customAnswer: "", text: "draft" } },
+			resumed,
+		);
 		for (const key of [down, down, enter]) restored.handleInput(key);
 		expect(stripAnsi(restored.render(80).join("\n"))).toContain("draft");
 		for (const key of [" extended", enter, enter]) restored.handleInput(key);
@@ -122,14 +125,22 @@ describe("question component", () => {
 
 	it("opens an editor directly for open questions and accepts multiline input", () => {
 		const done = vi.fn();
-		const component = new QuestionComponent(new TuiMainScreen(new VirtualTerminal()), { question: "Explain" }, done);
+		const component = new QuestionComponent(
+			new TuiMainScreen(new VirtualTerminal()),
+			{ ...prompt, question: "Explain", options: undefined },
+			done,
+		);
 		for (const key of ["First", "\x1b[13;2u", "Second", enter]) component.handleInput(key);
 		expect(done).toHaveBeenCalledWith({ status: "answered", answer: "First\nSecond" });
 	});
 
 	it("allows skipping an open question by returning from its editor", () => {
 		const done = vi.fn();
-		const component = new QuestionComponent(new TuiMainScreen(new VirtualTerminal()), { question: "Explain" }, done);
+		const component = new QuestionComponent(
+			new TuiMainScreen(new VirtualTerminal()),
+			{ ...prompt, question: "Explain", options: undefined },
+			done,
+		);
 		for (const key of [escapeKey, down, enter]) component.handleInput(key);
 		expect(done).toHaveBeenCalledExactlyOnceWith({ status: "skipped" });
 	});

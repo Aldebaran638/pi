@@ -5,6 +5,7 @@ import { Type } from "typebox";
 import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
 import { BackgroundShell, type ShellJob } from "../../core/background-shell.ts";
 import type { ExtensionUIContext } from "../../core/extensions/index.ts";
+import type { QuestionAnswer } from "../../core/questions.ts";
 import {
 	evaluateToolPermission,
 	getPermissionProjectRoot,
@@ -15,6 +16,7 @@ import {
 } from "../../core/tool-permissions.ts";
 import { createToolUse, type ToolUseAction } from "../../core/tool-use.ts";
 import { CollaborationControls } from "./collaboration-controls.ts";
+import { QuestionComponent } from "./components/question.ts";
 import { theme } from "./theme/theme.ts";
 
 const STATE_COLORS = { running: "warning", success: "success", failed: "error", stopped: "dim" } as const;
@@ -61,7 +63,20 @@ export class ShellControls {
 
 	constructor(agentDir: string, ui: ExtensionUIContext) {
 		this.ui = ui;
-		this.collaboration = new CollaborationControls(ui, () => this.refresh());
+		this.collaboration = new CollaborationControls(
+			{
+				select: ui.select.bind(ui),
+				editor: ui.editor.bind(ui),
+				notify: ui.notify.bind(ui),
+				setStatus: (key, text, tone) => ui.setStatus(key, text !== undefined && tone ? theme.fg(tone, text) : text),
+			},
+			() => this.refresh(),
+			(request, signal) =>
+				ui.custom<QuestionAnswer>(
+					(tui, _theme, _keybindings, done) => new QuestionComponent(tui, request, done, signal),
+					{ blocked: { kind: "question", message: clean(request.question) } },
+				),
+		);
 		this.permissionStore = new ProjectPermissionStore(agentDir);
 		this.jobs = new BackgroundShell(
 			join(agentDir, "background-shell"),

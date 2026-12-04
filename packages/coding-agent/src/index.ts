@@ -249,6 +249,7 @@ export type {
 	ResolvedResource,
 } from "./core/package-manager.ts";
 export { DefaultPackageManager } from "./core/package-manager.ts";
+export type { QuestionAnswer, QuestionDraft, QuestionHandler, QuestionRequest } from "./core/questions.ts";
 export type { ResourceCollision, ResourceDiagnostic, ResourceLoader } from "./core/resource-loader.ts";
 export { DefaultResourceLoader, loadProjectContextFiles } from "./core/resource-loader.ts";
 // SDK for programmatic usage
@@ -438,6 +439,12 @@ export {
 	runRpcMode,
 } from "./modes/index.ts";
 // UI components for extensions
+export {
+	CollaborationControls,
+	type CollaborationUIContext,
+	QUESTION_TRANSCRIPT,
+	type QuestionTranscript,
+} from "./modes/interactive/collaboration-controls.ts";
 export {
 	ArminComponent,
 	AssistantMessageComponent,

@@ -1,32 +1,14 @@
 // Presents a question with selectable options and an inline custom-answer editor.
 import { stripVTControlCharacters } from "node:util";
 import { Container, Editor, type Focusable, getKeybindings, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
+import type { QuestionAnswer, QuestionRequest } from "../../../core/questions.ts";
 import { getEditorTheme, theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyHint, keyText, rawKeyHint } from "./keybinding-hints.ts";
 
-export interface QuestionPrompt {
-	question: string;
-	options?: { label: string; description?: string }[];
-	multiSelect?: boolean;
-	delivery?: "foreground" | "background";
-}
-
-export interface QuestionDraft {
-	/** Zero-based indices, matching the component's option list. */
-	selectedOptions: number[];
-	customAnswer: string;
-	text: string;
-}
-
-export type QuestionAnswer =
-	| { status: "answered"; answer: string; option?: number; options?: number[]; customAnswer?: string }
-	| { status: "deferred"; draft: QuestionDraft }
-	| { status: "cancelled" | "skipped" };
-
 export class QuestionComponent extends Container implements Focusable {
 	private readonly tui: TUI;
-	private readonly question: QuestionPrompt;
+	private readonly question: QuestionRequest;
 	private readonly done: (answer: QuestionAnswer) => void;
 	private readonly signal?: AbortSignal;
 	private readonly editor: Editor;
@@ -39,13 +21,7 @@ export class QuestionComponent extends Container implements Focusable {
 	private hasFocus = false;
 	private readonly abort = () => this.finish({ status: "cancelled" });
 
-	constructor(
-		tui: TUI,
-		question: QuestionPrompt,
-		done: (answer: QuestionAnswer) => void,
-		signal?: AbortSignal,
-		draft?: QuestionDraft,
-	) {
+	constructor(tui: TUI, question: QuestionRequest, done: (answer: QuestionAnswer) => void, signal?: AbortSignal) {
 		super();
 		this.tui = tui;
 		this.question = question;
@@ -53,10 +29,10 @@ export class QuestionComponent extends Container implements Focusable {
 		this.signal = signal;
 		this.editing = !question.options?.length;
 		this.editor = new Editor(tui, getEditorTheme());
-		if (draft) {
-			for (const option of draft.selectedOptions) this.selected.add(option);
-			this.customAnswer = draft.customAnswer;
-			this.editor.setText(draft.text);
+		if (question.draft) {
+			for (const option of question.draft.selectedOptions) this.selected.add(option);
+			this.customAnswer = question.draft.customAnswer;
+			this.editor.setText(question.draft.text);
 		}
 		this.editor.onSubmit = (text) => {
 			if (!text.trim()) {
@@ -105,7 +81,7 @@ export class QuestionComponent extends Container implements Focusable {
 		}
 		const submitRow = this.optionCount + 1;
 		const skipRow = submitRow + (this.question.multiSelect ? 1 : 0);
-		const lastRow = skipRow + (this.question.delivery === "background" ? 1 : 0);
+		const lastRow = skipRow + (this.question.canDefer ? 1 : 0);
 		if (kb.matches(data, "tui.select.up")) this.cursor = Math.max(0, this.cursor - 1);
 		else if (kb.matches(data, "tui.select.down")) this.cursor = Math.min(lastRow, this.cursor + 1);
 		else if (kb.matches(data, "app.question.toggle") || kb.matches(data, "tui.select.confirm")) {
@@ -188,8 +164,7 @@ export class QuestionComponent extends Container implements Focusable {
 		this.addRow("Write my own answer", this.optionCount);
 		if (this.question.multiSelect) this.addRow("Submit answers", this.optionCount + 1);
 		this.addRow("Skip question", this.optionCount + (this.question.multiSelect ? 2 : 1));
-		if (this.question.delivery === "background")
-			this.addRow("Answer later", this.optionCount + (this.question.multiSelect ? 3 : 2));
+		if (this.question.canDefer) this.addRow("Answer later", this.optionCount + (this.question.multiSelect ? 3 : 2));
 		this.addChild(new Spacer(1));
 		if (this.editing) {
 			this.addChild(new Text(theme.fg("muted", "Your answer:"), 1, 0));
