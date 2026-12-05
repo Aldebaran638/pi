@@ -69,7 +69,7 @@ export function evaluateToolPermission(
 ): PermissionDecision {
 	const { tool, workspace, sessionId, input } = request;
 	const rawCommand =
-		(tool === "bash" || tool === "shell.start") && typeof input.command === "string" ? input.command : undefined;
+		(tool === "bash" || tool === "terminal.execute") && typeof input.command === "string" ? input.command : undefined;
 	const commands = rawCommand === undefined ? undefined : literalCommands(rawCommand);
 	let filePath: string | undefined;
 	let projectFile = false;
@@ -93,7 +93,7 @@ export function evaluateToolPermission(
 			: scoped.filter(
 					(rule) =>
 						rule.decision === "deny" &&
-						(rule.tool === "bash" || rule.tool === "shell.start") &&
+						(rule.tool === "bash" || rule.tool === "terminal.execute") &&
 						rule.tool !== tool,
 				);
 	const fingerprint = toolPermissionFingerprint(input);
@@ -116,7 +116,7 @@ export function evaluateToolPermission(
 		)
 	)
 		return "allow";
-	if (projectFile || ["shell.status", "shell.output", "question.ask", "plan.submit"].includes(tool)) return "allow";
+	if (projectFile || ["terminal.list", "terminal.read", "question.ask", "plan.submit"].includes(tool)) return "allow";
 	return mode === "strict" ? "deny" : mode;
 }
 

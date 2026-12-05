@@ -18,7 +18,7 @@ export interface BuiltinSlashCommand {
 
 export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "settings", description: "Open settings menu" },
-	{ name: "tasks", description: "View and stop background shell tasks" },
+	{ name: "tasks", description: "Open persistent terminals with inline input and output" },
 	{ name: "plan", description: "Toggle plan mode or review a submitted plan", argumentHint: "[task | review]" },
 	{ name: "questions", description: "Answer or skip pending background questions" },
 	{ name: "permissions", description: "Switch tool approval mode" },

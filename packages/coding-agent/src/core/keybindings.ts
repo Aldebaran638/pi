@@ -24,8 +24,9 @@ export function useWindowsKeybindings(
 const windowsKeybindings = useWindowsKeybindings();
 
 const APP_KEYBINDINGS = {
-	"app.shell.focus": { defaultKeys: "down", description: "Focus shell tasks from the bottom of the editor" },
-	"app.shell.toggleCompleted": { defaultKeys: "tab", description: "Show or hide completed shell tasks" },
+	"app.shell.focus": { defaultKeys: "down", description: "Focus terminals from the bottom of the editor" },
+	"app.terminal.interrupt": { defaultKeys: "ctrl+c", description: "Interrupt the terminal's foreground command" },
+	"app.terminal.close": { defaultKeys: "ctrl+x", description: "Close a persistent terminal" },
 	"app.question.toggle": { defaultKeys: "space", description: "Toggle question option" },
 	"app.footer.next": { defaultKeys: ["right", "tab", "down"], description: "Select next footer entry" },
 	"app.footer.previous": { defaultKeys: ["left", "shift+tab"], description: "Select previous footer entry" },

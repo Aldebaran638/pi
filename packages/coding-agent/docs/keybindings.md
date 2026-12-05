@@ -125,8 +125,9 @@ In fullscreen mode, these actions control the transcript and take precedence ove
 | Keybinding id | Default | Description |
 |--------|---------|-------------|
 | `app.interrupt` | `escape` | Cancel / abort |
-| `app.shell.focus` | `down` | Focus the footer's shell entry after reaching the bottom of the editor |
-| `app.shell.toggleCompleted` | `tab` | Show or hide completed tasks in the shell task board |
+| `app.shell.focus` | `down` | Focus the footer's terminals entry after reaching the bottom of the editor |
+| `app.terminal.interrupt` | `ctrl+c` | Interrupt the terminal's foreground command |
+| `app.terminal.close` | `ctrl+x` | Close the terminal and its child processes |
 | `app.footer.next` | `right`, `tab`, `down` | Select the next footer entry |
 | `app.footer.previous` | `left`, `shift+tab` | Select the previous footer entry |
 | `app.clear` | `ctrl+c` | Clear editor (first) / exit (second) |
@@ -137,9 +138,11 @@ In fullscreen mode, these actions control the transcript and take precedence ove
 
 On native Windows, `app.suspend` has no default because Windows terminals do not support Unix job control. If you assign it manually, Pi shows a status message instead of suspending. WSL uses the normal `ctrl+z` and `fg` behavior.
 
-The footer's **shell** entry opens the background task board with Enter. Up or Esc returns to the editor and preserves its draft. Down continues to navigate multiline text and autocomplete before moving focus to the footer. `/tasks` also opens the board. Task states use yellow for running, green for success, red for failed, and gray for stopped. Creating a task with `tool_use` action `shell.start` requires a nonblank `name` and `description`, alongside its `command`.
+The footer's **terminals** entry and `/tasks` both open the current session's [persistent terminals](persistent-terminals.md) directly. There is no separate background shell-task board. Up or Esc returns from the footer to the main editor and preserves its draft. The number in **terminals (N)** counts live shells, not running commands. Terminal rows show idle, running, last exit code, or exited state. Permission modes use the theme's success color for strict, accent for ask, and warning for allow.
 
-The number in **shell (N)** counts running tasks. The board starts with only running tasks; Tab switches between running and all tasks. Completed tasks remain available in the all-tasks view. The shell entry is muted when idle and yellow while tasks run. Permission modes use the theme's success color for strict, accent for ask, and warning for allow.
+Select a terminal to see output and an inline multiline input editor together. Enter submits a tracked shell command when idle, or sends program input while a command is running; Shift+Enter inserts a newline. PageUp/PageDown scroll output without replacing the input editor. Ctrl+C interrupts the foreground command, Ctrl+X asks to close the terminal, and Esc returns without closing it. Unsubmitted input is preserved when revisiting the terminal. These keys use the named actions above and `tui.input.submit`, `tui.input.newLine`, and `tui.select.pageUp/pageDown`.
+
+The model uses `terminal.list` to rediscover IDs, `terminal.execute` to submit commands, and `terminal.read/write` to interact with programs. Each tracked command automatically reports its exit code and output once when it ends; intermediate logs do not wake the model. The former `shell.*` actions have been removed.
 
 The **questions (N)** footer entry opens the background question board; N counts unanswered questions, including deferred questions. From the editor's bottom edge, press Down to focus the footer, then Right or Tab to select questions, and Enter to open it. Background questions support single choice, multiple choice and inline custom answers. **Answer later** preserves the question, checked options and custom draft for another visit, including after reopening the session. It does not send a skipped answer to the model. **Skip question** explicitly resolves a question without an answer. `/questions` remains available.
 

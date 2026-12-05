@@ -282,7 +282,7 @@ describe("interactive plan and questions", () => {
 			).toContain("Plan mode blocks");
 			harness.setResponses([
 				fauxAssistantMessage(
-					fauxToolCall("tool_use", { action: "shell.start", input: { command: "exit 0", name: "Blocked" } }),
+					fauxToolCall("tool_use", { action: "terminal.execute", input: { id: "blocked", command: "exit 0" } }),
 					{ stopReason: "toolUse" },
 				),
 				fauxAssistantMessage("Blocked"),

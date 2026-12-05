@@ -205,7 +205,7 @@ export class CollaborationControls {
 			return "Enter plan mode before submitting a plan";
 		if (!this.state(session).active) return undefined;
 		if (outerTool === "tool_use") {
-			if (["question.ask", "plan.submit", "shell.status", "shell.output"].includes(tool)) return undefined;
+			if (["question.ask", "plan.submit", "terminal.list", "terminal.read"].includes(tool)) return undefined;
 		} else if (session.isBuiltInTool(tool)) {
 			if (
 				READ_TOOLS.has(tool) ||
