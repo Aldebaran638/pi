@@ -108,6 +108,12 @@ const ProviderConfigSchema = Type.Object({
 	oauth: Type.Optional(Type.Literal("radius", { description: "OAuth login flow. Requires baseUrl." })),
 	headers: Type.Optional(HeadersSchema),
 	compat: Type.Optional(ProviderCompatSchema),
+	thinkingLevels: Type.Optional(
+		Type.Literal("gateway", {
+			description:
+				"Derive each model's thinkingLevelMap from this provider's \"models\" catalog, so the levels are declared once upstream instead of repeated in models.json.",
+		}),
+	),
 	authHeader: Type.Optional(
 		Type.Boolean({ default: false, description: "Whether to send the resolved API key as Authorization: Bearer." }),
 	),

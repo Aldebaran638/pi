@@ -28,6 +28,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import { classifierErrorResult, imageErrorResult } from "@earendil-works/pi-ai/utils/model-operations";
+import { fetchThinkingLevelMaps } from "./gateway-thinking-levels.ts";
 import type { ModelConfig, ModelsJsonModel, ModelsJsonModelOverride, ModelsJsonProvider } from "./model-config.ts";
 import {
 	clearConfigValueCache,
@@ -555,6 +556,8 @@ export function composeModelProvider(
 	const config = modelConfig.getProvider(providerId);
 	let extensionOAuthCredential: OAuthCredentials | undefined;
 	let refreshedExtensionModels: ProviderConfigInput["models"];
+	// Levels published by the provider's own catalog, applied below any models.json override.
+	let catalogThinkingLevels: ReadonlyMap<string, Model<Api>["thinkingLevelMap"]> | undefined;
 	const currentExtension = (): ProviderConfigInput | undefined =>
 		extension && refreshedExtensionModels ? { ...extension, models: refreshedExtensionModels } : extension;
 	// models.json modelOverrides are the topmost user-config layer: they apply once,
@@ -576,8 +579,11 @@ export function composeModelProvider(
 			];
 		}
 		return models.map((model) => {
+			if (!isModelType(model, "chat")) return model;
+			const derived = catalogThinkingLevels?.get(model.id);
+			const withLevels = derived ? { ...model, thinkingLevelMap: derived } : model;
 			const override = config?.modelOverrides?.[model.id];
-			return override && isModelType(model, "chat") ? applyModelOverride(model, override) : model;
+			return override ? applyModelOverride(withLevels, override) : withLevels;
 		});
 	};
 	// Validate eagerly so registration/reload reports structural errors immediately.
@@ -647,7 +653,24 @@ export function composeModelProvider(
 							},
 						});
 					}
-				: undefined,
+				: config?.thinkingLevels === "gateway"
+					? async (context) => {
+							if (!context.allowNetwork || context.signal.aborted) return;
+							const apiKey =
+								context.credential?.type === "oauth" ? context.credential.access : context.credential?.key;
+							const baseUrl = context.baseUrl ?? config.baseUrl;
+							if (!apiKey || !baseUrl) return;
+							const levels = await fetchThinkingLevelMaps(baseUrl, apiKey, context.signal).catch(
+								() => undefined,
+							);
+							if (!levels || context.signal.aborted) return;
+							await context.publish({
+								update: () => {
+									catalogThinkingLevels = levels;
+								},
+							});
+						}
+					: undefined,
 		filterModels: base?.filterModels
 			? (models, credential: Credential | undefined) => base.filterModels!(models, credential)
 			: undefined,

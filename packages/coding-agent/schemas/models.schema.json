@@ -54,6 +54,11 @@
               "$ref": "#/$defs/ProviderCompat",
               "description": "Provider and model compatibility overrides."
             },
+            "thinkingLevels": {
+              "type": "string",
+              "const": "gateway",
+              "description": "Derive each model's thinkingLevelMap from this provider's \"models\" catalog, so the levels are declared once upstream instead of repeated in models.json."
+            },
             "authHeader": {
               "type": "boolean",
               "default": false,

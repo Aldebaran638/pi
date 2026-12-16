@@ -19,6 +19,7 @@ Each key under `providers` is a provider ID. A built-in provider ID changes that
 | `oauth` | `"radius"` |  | OAuth login flow. Requires baseUrl. |
 | `headers` | object |  | Request headers. Values resolve like apiKey. |
 | `compat` | [object](#compatibility) |  | Provider and model compatibility overrides. |
+| `thinkingLevels` | `"gateway"` |  | Derive each model's thinkingLevelMap from this provider's "models" catalog, so the levels are declared once upstream instead of repeated in models.json. |
 | `authHeader` | boolean | `false` | Whether to send the resolved API key as Authorization: Bearer. |
 | `models` | [`object[]`](#models) |  |  |
 | `modelOverrides` | [object](#model-overrides) |  |  |
