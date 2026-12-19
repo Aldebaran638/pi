@@ -1,12 +1,11 @@
 // A host may replace the summarization wording; leaving it alone must keep exactly today's text.
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, type Model } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	SUMMARIZATION_PROMPT,
-	SUMMARIZATION_SYSTEM_PROMPT,
-	UPDATE_SUMMARIZATION_PROMPT,
 	generateSummaryWithUsage,
+	SUMMARIZATION_PROMPT,
+	UPDATE_SUMMARIZATION_PROMPT,
 } from "../src/core/compaction/index.ts";
 
 const { completeSimpleMock } = vi.hoisted(() => ({ completeSimpleMock: vi.fn() }));

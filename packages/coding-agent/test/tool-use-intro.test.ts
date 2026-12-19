@@ -1,7 +1,8 @@
 // The tool_use opening line is the default; a host may replace it without losing the action list.
+
+import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { createToolUse, TOOL_USE_INTRO } from "../src/core/tool-use.ts";
-import { Type } from "typebox";
 
 const actions = new Map([
 	[
