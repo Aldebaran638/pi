@@ -135,6 +135,18 @@ describe("provider retry classification", () => {
 		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
 	});
 
+	it.each([
+		"Upstream stream disconnected: stream closed because of a broken pipe",
+		"upstream_stream_error: Upstream stream disconnected: peer closed connection without sending TLS close_notify: [redacted URL]",
+	])("retries gateway disconnects after partial output: %s", async (errorMessage) => {
+		const partial = fauxAssistantMessage("partial", { stopReason: "error", errorMessage });
+		const completed = fauxAssistantMessage("complete");
+		const produce = vi.fn(async () => completed).mockResolvedValueOnce(partial);
+		const result = await retryAssistantCall(produce, { enabled: true, maxRetries: 1, baseDelayMs: 0 }, undefined);
+		expect(produce).toHaveBeenCalledTimes(2);
+		expect(result).toBe(completed);
+	});
+
 	it("matches gateway wording for a stream cut short mid-reply", () => {
 		// Regression for #11879.
 		const errorMessage = "Claude Code's stream from Anthropic was cut short after the reply had begun";
@@ -263,6 +275,8 @@ describe("provider retry classification", () => {
 	it.each([
 		// A cancellation, usually the user's.
 		"The operation was aborted",
+		"upstream_stream_error: invalid response format",
+		"upstream_stream_error: Upstream stream disconnected: quota exceeded",
 		// Only Anthropic's internal error is retried, not other error types.
 		'{"type":"error","error":{"type":"invalid_request_error","message":"messages: at least one message is required"}}',
 		// A refusal ends the stream with a finish reason other than `error`.

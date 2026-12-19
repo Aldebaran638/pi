@@ -76,6 +76,9 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// Other gateway upstream failures relayed as `response.failed` error codes (#10920).
 	"upstream.?request.?failed",
 	"upstream_stream_read_error",
+	// Responses gateways can relay a broken pipe or TLS EOF after the HTTP 200,
+	// with or without an upstream_stream_error prefix. Other stream errors may be permanent.
+	"upstream (?:response )?stream disconnected\\b",
 	"stream was interrupted",
 	"http/?2 stream failed",
 
