@@ -167,6 +167,39 @@ describe("CombinedAutocompleteProvider", () => {
 			}
 		});
 
+		test("offers Skill references before file paths and inserts the command", async () => {
+			setupFolder(baseDir, { dirs: ["src"], files: { "README.md": "readme" } });
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath(), [
+				{ value: "/skill:review", label: "review", description: "审查改动" },
+			]);
+			const line = "@";
+			const result = await getSuggestions(provider, [line], 0, line.length);
+			assert.ok(result);
+			assert.strictEqual(result.items[0]?.value, "/skill:review", "Skill 排在文件之前");
+			assert.ok(
+				result.items.some((item) => item.value === "@README.md"),
+				"文件仍在候选里",
+			);
+
+			const applied = provider.applyCompletion([line], 0, line.length, result.items[0]!, result.prefix);
+			assert.strictEqual(applied.lines[0], "/skill:review ");
+			assert.strictEqual(applied.cursorCol, applied.lines[0]!.length);
+		});
+
+		test("filters Skill references by name instead of listing them all", async () => {
+			setupFolder(baseDir, { files: { "README.md": "readme" } });
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath(), [
+				{ value: "/skill:review", label: "review", description: "审查" },
+				{ value: "/skill:release", label: "release", description: "发版" },
+			]);
+			const line = "@rel";
+			const result = await getSuggestions(provider, [line], 0, line.length);
+			assert.deepStrictEqual(
+				result?.items.map((item) => item.value),
+				["/skill:release"],
+			);
+		});
+
 		test("recognizes @ after opening wrappers like ( and backticks", async () => {
 			setupFolder(baseDir, { files: { "README.md": "readme" } });
 			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath());

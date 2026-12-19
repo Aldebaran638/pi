@@ -301,11 +301,18 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 	private commands: (SlashCommand | AutocompleteItem)[];
 	private basePath: string;
 	private fdPath: string | null;
+	private mentions: AutocompleteItem[];
 
-	constructor(commands: (SlashCommand | AutocompleteItem)[] = [], basePath: string, fdPath: string | null = null) {
+	constructor(
+		commands: (SlashCommand | AutocompleteItem)[] = [],
+		basePath: string,
+		fdPath: string | null = null,
+		mentions: AutocompleteItem[] = [],
+	) {
 		this.commands = commands;
 		this.basePath = basePath;
 		this.fdPath = fdPath;
+		this.mentions = mentions;
 	}
 
 	async getSuggestions(
@@ -320,14 +327,16 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		const atPrefix = this.extractAtPrefix(textBeforeCursor);
 		if (atPrefix) {
 			const { rawPrefix, isQuotedPrefix } = parsePathPrefix(atPrefix);
-			const suggestions = await this.getFuzzyFileSuggestions(rawPrefix, {
+			// References come before files: a Skill is what someone typing @ usually wants, and paths stay second.
+			const files = await this.getFuzzyFileSuggestions(rawPrefix, {
 				isQuotedPrefix,
 				signal: options.signal,
 			});
-			if (suggestions.length === 0) return null;
+			const items = [...this.mentionSuggestions(rawPrefix), ...files];
+			if (items.length === 0) return null;
 
 			return {
-				items: suggestions,
+				items,
 				prefix: atPrefix,
 			};
 		}
@@ -763,6 +772,13 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		}
 
 		return await walkDirectoryWithFd(baseDir, this.fdPath, query, 100, signal, 1);
+	}
+
+	// Reference candidates offered at @, ahead of file paths: only what the host passed in, never guessed here.
+	private mentionSuggestions(prefix: string): AutocompleteItem[] {
+		if (this.mentions.length === 0) return [];
+		const needle = prefix.toLowerCase();
+		return this.mentions.filter((item) => !needle || item.label.toLowerCase().includes(needle)).slice(0, 8);
 	}
 
 	// Fuzzy file search using fd (fast, respects .gitignore)

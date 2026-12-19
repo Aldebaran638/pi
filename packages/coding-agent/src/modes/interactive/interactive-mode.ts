@@ -938,12 +938,19 @@ export class InteractiveMode {
 		// Build skill commands from session.skills (if enabled)
 		this.skillCommands.clear();
 		const skillCommandList: SlashCommand[] = [];
+		// The same Skills also answer @, where they are offered before file paths.
+		const skillMentions: AutocompleteItem[] = [];
 		if (this.settingsManager.getEnableSkillCommands()) {
 			for (const skill of this.session.resourceLoader.getSkills().skills) {
 				const commandName = `skill:${skill.name}`;
 				this.skillCommands.set(commandName, skill.filePath);
 				skillCommandList.push({
 					name: commandName,
+					description: this.prefixAutocompleteDescription(skill.description, skill.sourceInfo),
+				});
+				skillMentions.push({
+					value: `/skill:${skill.name}`,
+					label: skill.name,
 					description: this.prefixAutocompleteDescription(skill.description, skill.sourceInfo),
 				});
 			}
@@ -953,6 +960,7 @@ export class InteractiveMode {
 			[...slashCommands, ...templateCommands, ...extensionCommands, ...skillCommandList],
 			this.sessionManager.getCwd(),
 			this.fdPath,
+			skillMentions,
 		);
 	}
 
