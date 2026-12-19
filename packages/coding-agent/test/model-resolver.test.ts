@@ -24,7 +24,7 @@ import { createTestResourceLoader } from "./utilities.ts";
 // Mock models for testing
 const mockModels: Model<"anthropic-messages">[] = [
 	{
-		id: "claude-sonnet-4-5",
+		id: "claude-sonnet-4-6",
 		name: "Claude Sonnet 4.5",
 		api: "anthropic-messages",
 		provider: "anthropic",
@@ -95,7 +95,7 @@ function referenceModel(provider: string, id: string): Model<Api> {
 }
 
 const referenceCatalog = [
-	referenceModel("anthropic", "claude-sonnet-4-5"),
+	referenceModel("anthropic", "claude-sonnet-4-6"),
 	referenceModel("anthropic", "claude-sonnet-4-5-20250929"),
 	referenceModel("anthropic", "claude-opus-4-8"),
 	referenceModel("anthropic", "exact"),
@@ -135,13 +135,13 @@ interface ReferenceCase {
 
 const referenceCases: ReferenceCase[] = [
 	// Reference syntax
-	{ name: "exact id", text: "claude-sonnet-4-5", expected: { model: "anthropic/claude-sonnet-4-5" } },
+	{ name: "exact id", text: "claude-sonnet-4-6", expected: { model: "anthropic/claude-sonnet-4-6" } },
 	{ name: "exact id is case-insensitive", text: "GPT-4O", expected: { model: "openai/gpt-4o" } },
-	{ name: "fuzzy prefers aliases over dated ids", text: "sonnet", expected: { model: "anthropic/claude-sonnet-4-5" } },
+	{ name: "fuzzy prefers aliases over dated ids", text: "sonnet", expected: { model: "anthropic/claude-sonnet-4-6" } },
 	{
 		name: "thinking suffix",
 		text: "sonnet:high",
-		expected: { model: "anthropic/claude-sonnet-4-5", thinkingLevel: "high" },
+		expected: { model: "anthropic/claude-sonnet-4-6", thinkingLevel: "high" },
 	},
 	{
 		name: "colon in a literal id is not a thinking suffix",
@@ -356,7 +356,7 @@ describe("resolveModelScopeWithDiagnostics", () => {
 
 			const result = await resolveModelScopeWithDiagnostics(["sonnet:high", "gpt-4o:invalid", "missing"], registry);
 
-			expect(result.scopedModels.map((scoped) => scoped.model.id)).toEqual(["claude-sonnet-4-5", "gpt-4o"]);
+			expect(result.scopedModels.map((scoped) => scoped.model.id)).toEqual(["claude-sonnet-4-6", "gpt-4o"]);
 			expect(result.scopedModels[0].thinkingLevel).toBe("high");
 			expect(result.scopedModels[1].thinkingLevel).toBeUndefined();
 			expect(result.diagnostics).toEqual([
@@ -511,7 +511,7 @@ describe("resolveCliModel", () => {
 	});
 
 	describe("duplicate raw ids behind a known provider prefix (#10160)", () => {
-		const direct = { ...mockModels[0], id: "claude-sonnet-4-5", provider: "anthropic" };
+		const direct = { ...mockModels[0], id: "claude-sonnet-4-6", provider: "anthropic" };
 		const openrouter = { ...mockModels[0], id: "anthropic/claude-opus-5.5", provider: "openrouter" };
 		const vercel = { ...mockModels[0], id: "anthropic/claude-opus-5.5", provider: "vercel-ai-gateway" };
 		const registry = (configured: string[]) =>
@@ -794,7 +794,7 @@ describe("default model selection", () => {
 
 	describe("persisted default model scoping", () => {
 		const tempDirs: string[] = [];
-		const sonnet = getModel("anthropic", "claude-sonnet-4-5")!;
+		const sonnet = getModel("anthropic", "claude-sonnet-4-6")!;
 		const opus = getModel("anthropic", "claude-opus-4-8")!;
 
 		afterEach(() => {

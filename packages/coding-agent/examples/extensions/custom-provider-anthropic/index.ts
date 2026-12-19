@@ -591,7 +591,7 @@ export default function (pi: ExtensionAPI) {
 				maxTokens: 64000,
 			},
 			{
-				id: "claude-sonnet-4-5",
+				id: "claude-sonnet-4-6",
 				name: "Claude Sonnet 4.5 (Custom)",
 				reasoning: true,
 				input: ["text", "image"],

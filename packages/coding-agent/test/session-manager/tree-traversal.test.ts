@@ -487,7 +487,7 @@ describe("createBranchedSession", () => {
 		try {
 			// Create a persisted session with a couple of turns
 			const session = SessionManager.create(tempDir, tempDir);
-			const modelChangeId = session.appendModelChange("anthropic", "claude-sonnet-4-5");
+			const modelChangeId = session.appendModelChange("anthropic", "claude-sonnet-4-6");
 			session.appendMessage(userMsg("first question"));
 			session.appendMessage(assistantMsg("first answer"));
 

@@ -197,11 +197,15 @@
     },
     "app.shell.focus": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Focus shell tasks from the bottom of the editor"
+      "description": "Focus terminals from the bottom of the editor"
     },
-    "app.shell.toggleCompleted": {
+    "app.terminal.interrupt": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Show or hide completed shell tasks"
+      "description": "Interrupt the terminal's foreground command"
+    },
+    "app.terminal.close": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Close a persistent terminal"
     },
     "app.question.toggle": {
       "$ref": "#/$defs/KeybindingValue",

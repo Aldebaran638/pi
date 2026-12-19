@@ -69,7 +69,7 @@ describe("model selector", () => {
 		harness = await createHarness({
 			models: [
 				{ id: "minimax/minimax-m3", name: "MiniMax M3 [parasail]" },
-				{ id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+				{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.5" },
 			],
 		});
 		const provider = harness.getModel("minimax/minimax-m3")!.provider;

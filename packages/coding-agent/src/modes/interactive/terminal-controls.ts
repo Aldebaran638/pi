@@ -26,6 +26,9 @@ const EXECUTE = Type.Object(
 	{
 		id: Type.String(),
 		command: Type.String({ minLength: 1, maxLength: 65_536, pattern: "\\S" }),
+		interrupt: Type.Optional(
+			Type.Boolean({ description: "Stop the command that is running with Ctrl-C, then run this one." }),
+		),
 	},
 	{ additionalProperties: false },
 );
@@ -106,11 +109,23 @@ export class TerminalControls {
 				"terminal.execute",
 				{
 					description:
-						"Run one command in an existing terminal and return its command ID immediately. Keeps cwd and environment. Automatically reports completion, exit code, and output once to this session. One command can run per terminal. REPLs and SSH finish only when exited; use terminal.read/write for their intermediate prompts. Do not poll for completion.",
+						"Run one command in an existing terminal and return its command ID immediately. Keeps cwd and environment. Automatically reports completion, exit code, and output once to this session. One command can run per terminal; if one is already running, pass interrupt: true to stop it with Ctrl-C and run this command instead, or call terminal.interrupt first. REPLs and SSH finish only when exited; use terminal.read/write for their intermediate prompts. Do not poll for completion.",
 					parameters: EXECUTE,
 					execute: (input) => {
 						const params = input as Static<typeof EXECUTE>; // Validated by createToolUse.
-						return this.terminals.execute(sessionId, params.id, params.command);
+						return this.terminals.execute(sessionId, params.id, params.command, { interrupt: params.interrupt });
+					},
+				},
+			],
+			[
+				"terminal.interrupt",
+				{
+					description:
+						"Send Ctrl-C to the command running in a terminal, leaving the shell open. The command still reports its own completion and exit code. Use this when a command hangs and terminal.execute is refused because a command is already running.",
+					parameters: ID,
+					execute: (input) => {
+						const params = input as Static<typeof ID>; // Validated by createToolUse.
+						return this.terminals.interrupt(sessionId, params.id);
 					},
 				},
 			],

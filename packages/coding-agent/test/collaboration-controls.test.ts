@@ -111,6 +111,52 @@ describe("interactive plan and questions", () => {
 		}
 	});
 
+	it("tells the model to state impact, recommendation, alternatives and what continues", async () => {
+		const harness = await createHarness();
+		const controls = new ShellControls(harness.tempDir, createTestUiContext({ select: async (_t, o) => o[0] }));
+		try {
+			await controls.attach(harness.session);
+			const action = controls.collaboration.actions(harness.session).find(([name]) => name === "question.ask")?.[1];
+			const description = JSON.stringify(action?.description);
+			for (const word of ["impact", "recommended", "alternatives", "independent work continues"])
+				expect(description).toContain(word);
+		} finally {
+			await controls.shutdown(true);
+			harness.cleanup();
+		}
+	});
+
+	it("drops an idle plan review so a switch is not blocked, and offers it again after reattach", async () => {
+		const harness = await createHarness();
+		const review = vi.fn(async (_title: string, options: string[]) => options[0]);
+		const controls = new ShellControls(harness.tempDir, createTestUiContext({ select: review }));
+		const unsubscribe = harness.session.subscribe((event) => controls.onEvent(event));
+		try {
+			await controls.attach(harness.session);
+			harness.setResponses([
+				fauxAssistantMessage(
+					fauxToolCall("tool_use", { action: "plan.submit", input: { markdown: "## Plan\nShip it" } }),
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("Plan submitted"),
+			]);
+			await controls.collaboration.command("Investigate");
+			await vi.waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+			controls.collaboration.suspendReview();
+			await vi.waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+			await harness.session.sendCustomMessage({ customType: "noop", content: "settle", display: false });
+			expect(review).toHaveBeenCalledTimes(1);
+			// The next process has no suspension: the review reappears instead of the plan being lost.
+			await controls.collaboration.attach(harness.session);
+			await vi.waitFor(() => expect(review).toHaveBeenCalledTimes(2));
+			expect(review.mock.calls[1][1][0]).toBe("Stay in plan mode");
+		} finally {
+			unsubscribe();
+			await controls.shutdown(true);
+			harness.cleanup();
+		}
+	});
+
 	it("withholds execution until a late answer has been incorporated into a new plan", async () => {
 		const harness = await createHarness();
 		const reviews: string[][] = [];

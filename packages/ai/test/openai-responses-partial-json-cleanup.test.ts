@@ -67,7 +67,7 @@ async function* createFunctionCallEvents(argumentsJson: string): AsyncIterable<R
 describe("openai responses partialJson cleanup", () => {
 	it("removes partialJson from persisted tool-call blocks at output_item.done", async () => {
 		const model: Model<"openai-responses"> = {
-			id: "gpt-5-mini",
+			id: "gpt-5.4-mini",
 			name: "GPT-5 Mini",
 			api: "openai-responses",
 			provider: "openai",
@@ -107,7 +107,7 @@ describe("openai responses partialJson cleanup", () => {
 	// #10897
 	it("marks malformed final arguments instead of keeping the parsed prefix", async () => {
 		const model: Model<"openai-responses"> = {
-			id: "gpt-5-mini",
+			id: "gpt-5.4-mini",
 			name: "GPT-5 Mini",
 			api: "openai-responses",
 			provider: "openai",

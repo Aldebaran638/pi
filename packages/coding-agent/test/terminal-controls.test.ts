@@ -28,6 +28,17 @@ afterEach(() => {
 
 async function call(harness: Harness, action: string, input: JsonObject = {}) {
 	harness.setResponses([
+		...(["terminal.open", "terminal.execute", "terminal.write", "terminal.close"].includes(action)
+			? [
+					fauxAssistantMessage(
+						fauxToolCall("tool_use", {
+							action: "permission.explain",
+							input: { tool: action, input, reason: "Exercise the terminal operation and verify its result." },
+						}),
+						{ stopReason: "toolUse" },
+					),
+				]
+			: []),
 		fauxAssistantMessage(fauxToolCall("tool_use", { action, input }), { stopReason: "toolUse" }),
 		fauxAssistantMessage("Done"),
 	]);

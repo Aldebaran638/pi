@@ -4,7 +4,12 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanTerminalOutput, PersistentTerminals, type TerminalInfo } from "../src/core/persistent-terminal.ts";
+import {
+	cleanTerminalOutput,
+	PersistentTerminals,
+	paintTerminalOutput,
+	type TerminalInfo,
+} from "../src/core/persistent-terminal.ts";
 
 let directory: string;
 let terminals: PersistentTerminals;
@@ -38,6 +43,16 @@ describe("terminal output", () => {
 		expect(
 			cleanTerminalOutput("\x1b[31mred\x1b[0m\x1b]0;title\x07\x00\x7f\x85\ufff9\ufffa\ufffb\n中文\ttext\r"),
 		).toBe("red\n中文\ttext");
+	});
+
+	it("keeps colour codes for a screen and drops everything else", () => {
+		expect(paintTerminalOutput("\x1b[1;32mok\x1b[0m \x1b[2Kmoved\x1b[0m\x1b]0;title\x07\x07\r\nnext")).toEqual(
+			"\x1b[1;32mok\x1b[0m moved\x1b[0m\nnext",
+		);
+	});
+
+	it("returns plain output untouched", () => {
+		expect(paintTerminalOutput("plain 中文 text\n")).toBe("plain 中文 text\n");
 	});
 });
 
@@ -94,10 +109,22 @@ describe.skipIf(process.platform === "win32")("persistent terminals", () => {
 		const running = terminals.execute("owner", info.id, "printf 'EXEC_%s\\n' START; sleep 60");
 		await vi.waitFor(() => expect(terminals.preview("owner", info.id)).toContain("EXEC_START"));
 		expect(terminals.completions("owner")).toEqual([]);
-		expect(() => terminals.execute("owner", info.id, "pwd")).toThrow("already running");
-		terminals.write("owner", info.id, "\x03");
-		await vi.waitFor(() => expect(terminals.completions("owner")).toMatchObject([{ id: running.id, exitCode: 130 }]));
+		expect(() => terminals.execute("owner", info.id, "pwd")).toThrow("terminal.interrupt");
+		// A hung command can be interrupted and the next one submitted in a single call.
+		const next = terminals.execute("owner", info.id, "printf 'AFTER_%s\\n' INTERRUPT", { interrupt: true });
+		await vi.waitFor(() =>
+			expect(terminals.completions("owner")).toEqual(
+				expect.arrayContaining([expect.objectContaining({ id: next.id, exitCode: 0 })]),
+			),
+		);
 		expect(terminals.status("owner", info.id).state).toBe("open");
+		// The abandoned command's marker is dropped instead of arriving as the next command's output.
+		const interruptedResult = terminals.completions("owner").find((result) => result.id === next.id)!;
+		expect(interruptedResult.output).toContain("AFTER_INTERRUPT");
+		expect(interruptedResult.output).not.toContain("pi-command");
+		// The abandoned command does not queue a second completion the caller never waited for.
+		expect(terminals.completions("owner").some((result) => result.id === running.id)).toBe(false);
+		expect(terminals.status("owner", info.id).command).toMatchObject({ id: next.id, exitCode: 0 });
 	});
 
 	it("does not finish an interactive command at an intermediate prompt", async () => {
@@ -260,5 +287,15 @@ describe.skipIf(process.platform === "win32")("persistent terminals", () => {
 		await terminals.closeAll();
 		expect(terminals.active).toBe(0);
 		expect(terminals.status("owner", second.id).state).toBe("exited");
+	});
+
+	it("shows colour to a screen while the model reads plain text", async () => {
+		const info = await open();
+		terminals.write("owner", info.id, "printf '\\033[31mRED\\033[0m__DONE__\\n'\n");
+		await vi.waitFor(() => expect(terminals.preview("owner", info.id)).toContain("__DONE__"));
+		expect(terminals.preview("owner", info.id)).toContain("\x1b[31mRED\x1b[0m");
+		const read = await terminals.read("owner", info.id);
+		expect(read.output).toContain("RED__DONE__");
+		expect(read.output).not.toContain("\x1b");
 	});
 });

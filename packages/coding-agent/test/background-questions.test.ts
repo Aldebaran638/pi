@@ -151,4 +151,62 @@ describe("background question board", () => {
 			rmSync(directory, { recursive: true, force: true });
 		}
 	});
+
+	it("keeps a foreground question waiting after a restart instead of dropping it", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "pi-foreground-questions-"));
+		const harness = await createHarness({
+			sessionManager: SessionManager.create(directory, join(directory, "sessions")),
+		});
+		const questionId = "q-restarted";
+		harness.sessionManager.appendCustomEntry(QUESTION_TRANSCRIPT, {
+			id: questionId,
+			question: "Which scope?",
+			delivery: "foreground",
+			stage: "asked",
+			options: [{ label: "Narrow" }, { label: "Broad" }],
+			multiSelect: false,
+		});
+		const status = new Map<string, string | undefined>();
+		let asked = 0;
+		const controls = new ShellControls(
+			directory,
+			createTestUiContext({
+				select: async (_title, labels) => labels[0],
+				custom: (async () => {
+					asked++;
+					return { status: "answered", answer: "Narrow", options: [0] };
+				}) as unknown as ExtensionUIContext["custom"],
+				setStatus: (key, value) => {
+					status.set(key, value);
+				},
+			}),
+		);
+		const unsubscribe = harness.session.subscribe((event) => controls.onEvent(event));
+		try {
+			await controls.attach(harness.session);
+			expect(status.get("background-questions")).toBe(theme.fg("warning", "questions (1)"));
+			expect(asked, "recovery must not answer by itself").toBe(0);
+			expect(controls.collaboration.answers(harness.session, new Set())).toEqual([]);
+			harness.setResponses([fauxAssistantMessage("Continuing with the narrow scope")]);
+			await controls.collaboration.openQuestions();
+			expect(asked).toBe(1);
+			await vi.waitFor(() =>
+				expect(harness.session.messages.at(-1)).toMatchObject({
+					role: "assistant",
+					content: [{ type: "text", text: "Continuing with the narrow scope" }],
+				}),
+			);
+			expect(
+				harness.sessionManager
+					.getEntries()
+					.filter((entry) => entry.type === "custom" && entry.customType === QUESTION_TRANSCRIPT)
+					.at(-1),
+			).toMatchObject({ data: { stage: "resolved", id: questionId, result: { status: "answered" } } });
+		} finally {
+			unsubscribe();
+			await controls.shutdown(true);
+			harness.cleanup();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
 });

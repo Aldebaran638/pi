@@ -4,7 +4,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type Static, Type } from "typebox";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionUIContext } from "../../core/extensions/index.ts";
-import type { QuestionAnswer, QuestionDraft, QuestionHandler } from "../../core/questions.ts";
+import type { QuestionAnswer, QuestionDraft, QuestionHandler, QuestionRequest } from "../../core/questions.ts";
 import type { ToolUseAction } from "../../core/tool-use.ts";
 
 const PLAN_STATE = "collaboration-plan-state";
@@ -41,7 +41,7 @@ const QuestionParameters = Type.Object(
 );
 type Question = Static<typeof QuestionParameters>;
 type Answer = QuestionAnswer;
-type AskedQuestion = Question & { id: string; delivery: NonNullable<Question["delivery"]> };
+type AskedQuestion = Question & { id: string; delivery: NonNullable<Question["delivery"]>; batch?: string };
 type PendingQuestion = AskedQuestion & {
 	sessionId: string;
 	answer?: Exclude<Answer, { status: "deferred" }>;
@@ -55,17 +55,28 @@ export type QuestionTranscript =
 			stage: "resolved";
 			result: Exclude<Answer, { status: "deferred" }>;
 	  });
-type ModelSelection = { model?: string; thinkingLevel?: ThinkingLevel };
+export type ModelSelection = { model?: string; thinkingLevel?: ThinkingLevel };
 type PlanState = {
 	active: boolean;
 	normal?: ModelSelection;
 	normalTools?: string[];
+	// 每种模式各自记住的手选模型; 审阅选定的执行模型只在本次执行用, 结束恢复 normal。
+	planSelection?: ModelSelection;
+	execution?: ModelSelection;
 	plan?: { id: string; markdown: string; stale?: boolean };
 };
 
+export type BackgroundQuestionSummary = { id: string; question: string; deferred: boolean; batch?: string };
+
 /** The ordinary dialogs and status updates used alongside the question handler. */
 export type CollaborationUIContext = Pick<ExtensionUIContext, "select" | "editor" | "notify"> & {
+	askQuestions?(
+		requests: readonly QuestionRequest[],
+		options?: { signal?: AbortSignal },
+	): Promise<Answer[] | undefined>;
+	setBackgroundQuestions?(questions: BackgroundQuestionSummary[]): void;
 	setStatus(key: string, text: string | undefined, tone?: "warning" | "muted"): void;
+	reviewPlan?(options: string[], normal: ModelSelection): Promise<{ choice?: string; execution?: ModelSelection }>;
 };
 
 export class CollaborationControls {
@@ -77,6 +88,8 @@ export class CollaborationControls {
 	private readonly offered = new Set<string>();
 	private session?: AgentSession;
 	private reviewing = false;
+	private suspended = false;
+	private releasedReview = false;
 	private transitioning = false;
 	private questionPanel = false;
 	private foreground = false;
@@ -98,11 +111,18 @@ export class CollaborationControls {
 
 	async attach(session: AgentSession): Promise<void> {
 		this.session = session;
+		// Only a review released for a switch is offered again; a plain reopen must not add a round.
+		const reopen = this.releasedReview;
+		this.releasedReview = false;
+		this.suspended = false;
+		this.offered.clear();
 		if (!this.states.has(session.sessionId)) {
-			for (const entry of session.sessionManager.getEntries()) {
+			for (const entry of session.sessionManager.getBranch()) {
 				if (entry.type !== "custom" || entry.customType !== QUESTION_TRANSCRIPT) continue;
 				const question = entry.data as QuestionTranscript;
-				if (question.stage === "asked" && question.delivery === "background") {
+				if (question.stage === "asked") {
+					// A foreground question whose turn died with the process must keep waiting. It becomes
+					// answerable from the board instead of asking again and losing the batch or the draft.
 					this.questions.set(question.id, { ...question, sessionId: session.sessionId });
 				} else if (question.stage === "deferred") {
 					const pending = this.questions.get(question.id);
@@ -132,6 +152,12 @@ export class CollaborationControls {
 		// The transcript restores the last effective model, including temporary choices.
 		if (this.state(session).active) this.restrictTools(session);
 		this.updateStatus();
+		// A plan still waiting for approval is offered again, so releasing the dialog on a switch keeps it.
+		if (reopen && session.isIdle)
+			setImmediate(() => {
+				if (this.session !== session || this.closed) return;
+				void this.review(session, false).catch((error: unknown) => this.ui.notify(String(error), "error"));
+			});
 	}
 
 	actions(session: AgentSession): [string, ToolUseAction][] {
@@ -139,32 +165,86 @@ export class CollaborationControls {
 			[
 				"question.ask",
 				{
-					description:
-						"Ask one question. Supply options for single choice, set multiSelect true for multiple choices, or omit options for an open question. Users can also write a custom answer. Foreground waits; background returns an ID and delivers the answer later.",
-					parameters: QuestionParameters,
+					description: [
+						"Ask one question or group related decisions in questions (2-8 questions; set delivery on the whole group).",
+						"Supply options for single choice, multiSelect for multiple choices, or omit options for free text.",
+						"Foreground waits; background returns an ID for later delivery.",
+						"Every question states what it blocks (impact), the recommended answer, the alternatives, and which independent work continues meanwhile.",
+					].join(" "),
+					parameters: Type.Union([
+						QuestionParameters,
+						Type.Object(
+							{
+								delivery: QuestionParameters.properties.delivery,
+								questions: Type.Array(Type.Omit(QuestionParameters, ["delivery"]), {
+									minItems: 2,
+									maxItems: 8,
+								}),
+							},
+							{ additionalProperties: false },
+						),
+					]),
 					execute: async (input, signal) => {
-						const params = input as Question;
-						const question = { ...params, id: randomUUID(), delivery: params.delivery ?? "foreground" };
-						if (!question.question.trim()) throw new Error("Question text is empty");
-						if (question.delivery === "foreground" && this.foreground)
-							throw new Error("Another foreground question is already open");
-						session.appendCustomEntry(QUESTION_TRANSCRIPT, {
-							...question,
-							stage: "asked",
-						} satisfies QuestionTranscript);
-						if (question.delivery === "background") {
-							this.questions.set(question.id, { ...question, sessionId: session.sessionId });
+						// createToolUse validates the single-question or batch schema before dispatch.
+						const items = (input.questions ?? [input]) as Question[];
+						if (items.some((item) => !item.question.trim())) throw new Error("Question text is empty");
+						if (items.length > 1 && input.delivery === "background") {
+							const batch = randomUUID();
+							const ids = items.map((item, index) => {
+								const question: AskedQuestion = {
+									...item,
+									batch,
+									id: randomUUID(),
+									delivery: "background",
+									question: `(${index + 1}/${items.length}) ${item.question}`,
+								};
+								session.appendCustomEntry(QUESTION_TRANSCRIPT, {
+									...question,
+									stage: "asked",
+								} satisfies QuestionTranscript);
+								this.questions.set(question.id, { ...question, sessionId: session.sessionId });
+								return question.id;
+							});
 							this.updateStatus();
-							return { status: "pending", id: question.id };
+							return { status: "pending", ids };
 						}
-						this.foreground = true;
-						try {
-							const answer = await this.ask(question, signal);
-							this.recordAnswer(session, question, answer);
-							return answer;
-						} finally {
-							this.foreground = false;
+						const answers: Answer[] = [];
+						// A remote UI that supports the whole batch collects every answer before returning.
+						const batch =
+							items.length > 1 && items.every((item) => (item.delivery ?? "foreground") === "foreground")
+								? await this.askBatch(session, items, signal)
+								: undefined;
+						if (batch) return { answers: batch };
+						for (const [index, item] of items.entries()) {
+							const question: AskedQuestion = {
+								...item,
+								id: randomUUID(),
+								delivery: item.delivery ?? "foreground",
+								question:
+									items.length === 1 ? item.question : `(${index + 1}/${items.length}) ${item.question}`,
+							};
+							if (question.delivery === "foreground" && this.foreground)
+								throw new Error("Another foreground question is already open");
+							session.appendCustomEntry(QUESTION_TRANSCRIPT, {
+								...question,
+								stage: "asked",
+							} satisfies QuestionTranscript);
+							if (question.delivery === "background") {
+								this.questions.set(question.id, { ...question, sessionId: session.sessionId });
+								this.updateStatus();
+								return { status: "pending", id: question.id };
+							}
+							this.foreground = true;
+							try {
+								const answer = await this.ask(question, signal);
+								this.recordAnswer(session, question, answer);
+								answers.push(answer);
+								if (answer.status === "cancelled") break;
+							} finally {
+								this.foreground = false;
+							}
 						}
+						return items.length === 1 ? answers[0] : { answers };
 					},
 				},
 			],
@@ -205,7 +285,8 @@ export class CollaborationControls {
 			return "Enter plan mode before submitting a plan";
 		if (!this.state(session).active) return undefined;
 		if (outerTool === "tool_use") {
-			if (["question.ask", "plan.submit", "terminal.list", "terminal.read"].includes(tool)) return undefined;
+			if (["question.ask", "plan.submit", "terminal.list", "terminal.read", "permission.explain"].includes(tool))
+				return undefined;
 		} else if (session.isBuiltInTool(tool)) {
 			if (
 				READ_TOOLS.has(tool) ||
@@ -218,7 +299,14 @@ export class CollaborationControls {
 
 	async command(argument: string): Promise<void> {
 		const session = this.session;
-		if (!session?.isIdle || !this.canWake) {
+		if (!session) return;
+		// Leaving plan mode only widens the tool set, so it must not wait for a running turn.
+		const leaving = !argument && this.state(session).active;
+		if (!leaving && (!session.isIdle || !this.canWake)) {
+			this.ui.notify("Wait for the current turn to finish", "warning");
+			return;
+		}
+		if (leaving && (this.closed || this.transitioning)) {
 			this.ui.notify("Wait for the current turn to finish", "warning");
 			return;
 		}
@@ -256,31 +344,66 @@ export class CollaborationControls {
 		this.save(session);
 	}
 
-	async openQuestions(): Promise<void> {
+	/** Stop offering the plan for review in this process, so a switch is not held by an idle dialog. */
+	suspendReview(): void {
+		this.suspended = true;
+		this.releasedReview = true;
+		this.offered.clear();
+	}
+
+	/** A remote board selects one stable ID. Never fall back to another question for a stale selection. */
+	async openQuestions(id?: string): Promise<void> {
 		const session = this.session;
 		if (!session || this.questionPanel || this.foreground) return;
 		this.questionPanel = true;
 		try {
 			while (session === this.session) {
 				const pending = this.pending(session);
-				if (!pending.length) {
-					await this.ui.select("Background questions", ["No pending questions"]);
-					return;
+				let question: PendingQuestion | undefined;
+				if (id !== undefined) {
+					question = pending.find((item) => item.id === id);
+				} else {
+					if (!pending.length) {
+						await this.ui.select("Background questions", ["No pending questions"]);
+						return;
+					}
+					const labels = pending.map(
+						(item, index) => `${index + 1}. ${safeText(item.question)}${item.deferred ? " (answer later)" : ""}`,
+					);
+					const choice = await this.ui.select("Background questions", labels);
+					question = pending[labels.indexOf(choice ?? "")];
 				}
-				const labels = pending.map(
-					(question, index) =>
-						`${index + 1}. ${safeText(question.question)}${question.deferred ? " (answer later)" : ""}`,
-				);
-				const choice = await this.ui.select("Background questions", labels);
-				const question = pending[labels.indexOf(choice ?? "")];
 				if (!question || session !== this.session) return;
+				if (question.batch && this.ui.askQuestions) {
+					const group = pending.filter((item) => item.batch === question.batch);
+					if (group.length > 1) {
+						const answers = await this.ui.askQuestions(group.map(batchRequest));
+						if (session !== this.session || this.closed || answers?.length !== group.length) return;
+						if (answers.some((answer) => answer.status !== answers[0].status)) return;
+						for (const [index, item] of group.entries()) {
+							const answer = answers[index];
+							this.recordAnswer(session, item, answer);
+							if (answer.status === "deferred") {
+								item.deferred = true;
+								item.draft = answer.draft;
+							} else if (answer.status === "cancelled") this.questions.delete(item.id);
+							else item.answer = answer;
+						}
+						if (answers.some((answer) => answer.status === "answered")) this.onUserInput(session);
+						return;
+					}
+				}
 				const answer = await this.ask(question);
 				if (session !== this.session || this.closed) return;
-				if (answer.status === "cancelled") continue;
+				if (answer.status === "cancelled") {
+					if (id !== undefined) return;
+					continue;
+				}
 				this.recordAnswer(session, question, answer);
 				if (answer.status === "deferred") {
 					question.deferred = true;
 					question.draft = answer.draft;
+					if (id !== undefined) return;
 					this.updateStatus();
 					continue;
 				}
@@ -290,7 +413,7 @@ export class CollaborationControls {
 					plan.stale = true;
 					this.save(session);
 				}
-				if (!this.pending(session).length) return;
+				if (id !== undefined || !this.pending(session).length) return;
 			}
 		} finally {
 			this.questionPanel = false;
@@ -328,7 +451,18 @@ export class CollaborationControls {
 		);
 	}
 
-	private recordAnswer(session: AgentSession, { id, question, delivery }: AskedQuestion, result: Answer): void {
+	private recordAnswer(
+		session: AgentSession,
+		{ id, question, delivery, ...rest }: AskedQuestion,
+		result: Answer,
+	): void {
+		// Released for a handoff: nothing is recorded as an answer, so the question is still open
+		// and comes back on the board after the switch instead of being lost.
+		if (result.status === "released") {
+			this.questions.set(id, { ...rest, id, question, delivery, sessionId: session.sessionId });
+			this.updateStatus();
+			return;
+		}
 		if (result.status === "deferred") {
 			session.appendCustomEntry(QUESTION_TRANSCRIPT, {
 				id,
@@ -368,10 +502,43 @@ export class CollaborationControls {
 		return answer;
 	}
 
+	/** Ask every question at once; the phone may move between them and submits once. */
+	private async askBatch(
+		session: AgentSession,
+		items: Question[],
+		signal?: AbortSignal,
+	): Promise<Answer[] | undefined> {
+		if (this.foreground) throw new Error("Another foreground question is already open");
+		if (!this.ui.askQuestions) return undefined;
+		const batch = randomUUID();
+		const questions: AskedQuestion[] = items.map((item, index) => ({
+			...item,
+			id: randomUUID(),
+			batch,
+			delivery: "foreground",
+			question: `(${index + 1}/${items.length}) ${item.question}`,
+		}));
+		for (const question of questions)
+			session.appendCustomEntry(QUESTION_TRANSCRIPT, { ...question, stage: "asked" } satisfies QuestionTranscript);
+		this.foreground = true;
+		try {
+			const answers = await this.ui.askQuestions(questions.map(batchRequest), { signal });
+			if (!answers) return undefined;
+			for (const [index, question] of questions.entries()) {
+				const answer = answers[index] ?? { status: "cancelled" as const };
+				this.recordAnswer(session, question, answer);
+			}
+			return answers;
+		} finally {
+			this.foreground = false;
+		}
+	}
+
 	private async review(session: AgentSession, manual: boolean): Promise<void> {
 		const state = this.state(session);
 		const plan = state.plan;
 		if (
+			this.suspended ||
 			!state.active ||
 			!plan ||
 			plan.stale ||
@@ -407,11 +574,12 @@ export class CollaborationControls {
 				const execute = "Execute the plan";
 				const refine = "Continue refining";
 				const questions = "Answer or skip pending questions";
-				const choice = await this.ui.select("Review the proposed plan", [
-					"Stay in plan mode",
-					pending.length ? questions : execute,
-					refine,
-				]);
+				const options = ["Stay in plan mode", pending.length ? questions : execute, refine];
+				const review =
+					!pending.length && this.ui.reviewPlan
+						? await this.ui.reviewPlan(options, state.normal ?? {})
+						: { choice: await this.ui.select("Review the proposed plan", options), execution: undefined };
+				const choice = review.choice;
 				if (
 					session !== this.session ||
 					!session.isIdle ||
@@ -432,7 +600,7 @@ export class CollaborationControls {
 					}
 					return;
 				} else if (choice === execute && !this.pending(session).length) {
-					await this.setMode(session, false);
+					await this.setMode(session, false, review.execution);
 					await session.sendCustomMessage(
 						{
 							customType: "approved-plan",
@@ -452,6 +620,49 @@ export class CollaborationControls {
 		}
 	}
 
+	/** Remember the model the phone picked in the current mode, so re-entering that mode restores it. */
+	noteManualSelection(model?: string, thinkingLevel?: ThinkingLevel): void {
+		const session = this.session;
+		if (!session) return;
+		const selection: ModelSelection = {
+			model: model ?? (session.model ? `${session.model.provider}/${session.model.id}` : undefined),
+			thinkingLevel: thinkingLevel ?? session.thinkingLevel,
+		};
+		const state = this.state(session);
+		if (state.active) state.planSelection = selection;
+		else state.normal = selection;
+		this.save(session);
+	}
+
+	/** Record the review's execution model so it can be unwound when the run ends. */
+	noteExecution(selection: ModelSelection): void {
+		const session = this.session;
+		if (!session) return;
+		const state = this.state(session);
+		state.execution = { ...selection };
+		this.save(session);
+	}
+
+	/** Back to the remembered normal model once the execution run ends, if nobody changed it meanwhile. */
+	async restoreNormal(): Promise<boolean> {
+		const session = this.session;
+		if (!session) return false;
+		const state = this.state(session);
+		const execution = state.execution;
+		if (!execution) return false;
+		if (
+			execution.model &&
+			execution.model !== (session.model ? `${session.model.provider}/${session.model.id}` : undefined)
+		)
+			return false;
+		if (execution.thinkingLevel !== undefined && execution.thinkingLevel !== session.thinkingLevel) return false;
+		const profiles = session.settingsManager.getSettings().collaboration;
+		await this.applySelection(session, state.normal ?? profiles?.normal);
+		delete state.execution;
+		this.save(session);
+		return true;
+	}
+
 	private state(session: AgentSession): PlanState {
 		return this.states.get(session.sessionId) ?? { active: false };
 	}
@@ -467,9 +678,26 @@ export class CollaborationControls {
 			);
 	}
 
-	private async setMode(session: AgentSession, active: boolean): Promise<void> {
+	/** Leave planning with the reviewed profile only if the caller can still commit its proposal. */
+	async acceptProposal(
+		session: AgentSession,
+		execution: ModelSelection | undefined,
+		commit: () => void,
+	): Promise<void> {
+		if (session !== this.session || !this.canWake || !session.isIdle) {
+			throw new Error("Plan review is no longer current");
+		}
+		await this.setMode(session, false, execution, commit);
+	}
+
+	private async setMode(
+		session: AgentSession,
+		active: boolean,
+		execution?: ModelSelection,
+		commit?: () => void,
+	): Promise<void> {
 		const state = this.state(session);
-		if (state.active === active) return;
+		if (state.active === active && !commit) return;
 		this.transitioning = true;
 		try {
 			const profiles = session.settingsManager.getSettings().collaboration;
@@ -479,17 +707,37 @@ export class CollaborationControls {
 					model: model ? `${model.provider}/${model.id}` : undefined,
 					thinkingLevel: session.thinkingLevel,
 				};
-				await this.applySelection(session, profiles?.plan);
+				try {
+					await this.applySelection(session, state.planSelection ?? profiles?.plan);
+				} catch (error) {
+					// 记住的计划模型已不可用: 报原因的同时清掉死指针, 否则之后每一次进入都会失败。
+					if (state.planSelection) delete state.planSelection;
+					throw error;
+				}
 				state.normal = normal;
 				state.normalTools = session.getActiveToolNames();
 				state.active = true;
 				delete state.plan;
 				this.restrictTools(session);
 			} else {
-				await this.applySelection(session, state.normal ?? profiles?.normal);
+				const prior = session.model;
+				const thinking = session.thinkingLevel;
+				try {
+					// Reviewing a saved proposal outside plan mode must preserve the current profile by default.
+					await this.applySelection(
+						session,
+						execution ?? (state.active ? (state.normal ?? profiles?.normal) : undefined),
+					);
+					commit?.();
+					if (!state.active) return;
+				} catch (error) {
+					if (commit && prior && session.model !== prior) await session.setModel(prior, { persist: false });
+					if (commit && session.thinkingLevel !== thinking) session.setThinkingLevel(thinking, { persist: false });
+					throw error;
+				}
 				state.active = false;
 				if (state.normalTools) session.setActiveToolsByName(state.normalTools);
-				delete state.normal;
+				// state.normal 保留: 它记录着进入计划模式前的普通模型, 执行结束后要恢复它。
 				delete state.normalTools;
 			}
 			this.states.set(session.sessionId, state);
@@ -531,9 +779,17 @@ export class CollaborationControls {
 
 	private updateStatus(): void {
 		this.ui.setStatus("collaboration-mode", this.active ? "Plan" : undefined);
-		const pending = this.session ? this.pending(this.session).length : 0;
+		const questions = this.session ? this.pending(this.session) : [];
+		this.ui.setBackgroundQuestions?.(
+			questions.map(({ id, question, deferred, batch }) => ({ id, question, deferred: !!deferred, batch })),
+		);
+		const pending = questions.length;
 		this.ui.setStatus("background-questions", `questions (${pending})`, pending ? "warning" : "muted");
 	}
+}
+
+function batchRequest(question: AskedQuestion): QuestionRequest {
+	return { ...question, multiSelect: question.multiSelect ?? false, canDefer: question.delivery === "background" };
 }
 
 function safeText(value: string): string {

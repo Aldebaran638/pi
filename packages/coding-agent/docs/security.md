@@ -81,6 +81,22 @@ Print, JSON, and RPC modes cannot show the built-in trust prompt. If no command-
 
 Use `--approve` or `--no-approve` when an automated run needs an explicit one-time decision.
 
+## Reasons for interactive tool approval
+
+The built-in interactive `/permissions` gate requires an AI-provided reason only when a tool request needs user approval. Automatically allowed requests run without a reason. Deny rules and plan-mode restrictions still take precedence; an explanation never grants permission.
+
+If a request lacks a reason, Pi returns it to the model without executing the tool or opening a dialog. The model must call `tool_use` with `permission.explain` alone, then retry the original request with identical arguments. For example:
+
+```json
+{"action":"permission.explain","input":{"tool":"bash","input":{"command":"npm run check"},"reason":"Run the repository checks to verify that the changes have no formatting or type errors."}}
+```
+
+The next `bash` call uses `{"command":"npm run check"}` unchanged. For special actions, use the effective action name, such as `terminal.execute`, and its inner arguments rather than the `tool_use` envelope. Do not add a `reason` field to the original tool's arguments; third-party schemas may reject extra fields.
+
+The approval dialog shows the AI-provided reason alongside the project, working directory, and arguments. Reasons must contain nonblank text after terminal controls are removed and are limited to 2048 characters. A reason is bound to the tool and argument fingerprint and consumed on one approval attempt. Unused reasons are cleared when the turn ends, context is compacted, a new user message arrives, or the active session changes. They are not included in saved permission grants, though the explanation tool call remains in the transcript.
+
+This applies to the built-in interactive tool-permission gate. Extensions may implement separate confirmation dialogs. Reasons are untrusted model output, not a safety guarantee or an operating-system boundary.
+
 ## Reduce impact and improve recovery
 
 These practices do not replace isolation, but they reduce exposure or make recovery easier:

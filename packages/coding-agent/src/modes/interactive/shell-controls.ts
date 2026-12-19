@@ -1,5 +1,6 @@
 // Coordinates terminal completion notices, tool approvals, and interactive collaboration controls.
 import { stripVTControlCharacters } from "node:util";
+import { type Static, Type } from "typebox";
 import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
 import type { ExtensionUIContext } from "../../core/extensions/index.ts";
 import type { QuestionAnswer } from "../../core/questions.ts";
@@ -21,6 +22,16 @@ const PERMISSION_COLORS = { strict: "success", ask: "accent", allow: "warning" }
 const NOTIFICATION = "terminal-command-finished";
 const QUESTION_NOTIFICATION = "user-question-answered";
 const PERMISSION_MODE = "tool-permission-mode";
+const APPROVAL_PROMPT =
+	"Only tool requests requiring user approval need an explanation. If a request is blocked for a missing approval reason, call tool_use permission.explain alone with the effective tool name, identical input arguments, and a concise reason stating the purpose and expected outcome. Then retry the original call unchanged. Do not add reason fields to the original tool's arguments. An explanation does not grant permission.";
+const ExplanationParameters = Type.Object(
+	{
+		tool: Type.String({ minLength: 1 }),
+		input: Type.Record(Type.String(), Type.Unknown()),
+		reason: Type.String({ minLength: 1, maxLength: 2048 }),
+	},
+	{ additionalProperties: false },
+);
 const MODES = [
 	"Strict: explicit allows only",
 	"Ask: confirm unmatched tools",
@@ -34,6 +45,7 @@ export class ShellControls {
 	private readonly ui: ExtensionUIContext;
 	private readonly sessionRules = new Map<string, PermissionRule[]>();
 	private readonly queued = new Set<string>();
+	private readonly approvalReasons = new Map<string, Map<string, string>>();
 	private session?: AgentSession;
 	private mode: PermissionMode = "ask";
 	private leaving = false;
@@ -61,7 +73,10 @@ export class ShellControls {
 	}
 
 	async attach(session: AgentSession): Promise<void> {
-		if (session !== this.session) this.queued.clear();
+		if (session !== this.session) {
+			this.queued.clear();
+			this.approvalReasons.clear();
+		}
 		this.session = session;
 		const record = session.sessionManager
 			.getEntries()
@@ -74,6 +89,30 @@ export class ShellControls {
 			if (entry.type === "custom_message" && entry.customType === NOTIFICATION) this.markReported(entry.details);
 		}
 		const actions = new Map([...this.terminals.actions(session), ...this.collaboration.actions(session)]);
+		actions.set("permission.explain", {
+			description:
+				"Supply the purpose and expected outcome for one tool request requiring approval. Use its effective tool name (e.g. bash or terminal.execute) and identical input arguments. Call this alone, then retry the original call. This records a reason only; it does not approve or execute the request.",
+			parameters: ExplanationParameters,
+			execute: (input) => {
+				if (this.leaving || this.session !== session)
+					throw new Error("The originating session is no longer active");
+				// createToolUse validates these arguments at the model-input boundary.
+				const params = input as Static<typeof ExplanationParameters>;
+				const reason = clean(params.reason).trim();
+				if (!reason) throw new Error("Approval reason must not be empty after removing terminal controls");
+				let reasons = this.approvalReasons.get(params.tool);
+				if (!reasons) {
+					reasons = new Map();
+					this.approvalReasons.set(params.tool, reasons);
+				}
+				// Reuse the rule fingerprint as a map key without changing third-party tool schemas.
+				reasons.set(toolPermissionFingerprint(params.input), reason);
+				return {
+					status: "recorded",
+					next: "Retry the original tool call with identical arguments. Permission is not granted.",
+				};
+			},
+		});
 		session.setInteractiveHooks({
 			tool: createToolUse(actions),
 			approve: (tool, input, signal) => {
@@ -82,17 +121,20 @@ export class ShellControls {
 				return task;
 			},
 			takeNotice: () => this.takeNotice(session),
-			getPrompt: () => this.collaboration.prompt(session),
+			getPrompt: () => [APPROVAL_PROMPT, this.collaboration.prompt(session)].filter(Boolean).join("\n\n"),
 		});
 		await this.collaboration.attach(session);
 		this.refresh();
 	}
 
 	onEvent(event: AgentSessionEvent): void {
-		if (event.type === "message_end" && event.message.role === "user" && this.session)
+		if (event.type === "message_end" && event.message.role === "user" && this.session) {
+			this.approvalReasons.clear();
 			this.collaboration.onUserInput(this.session);
+		}
 		if (event.type === "agent_settled" || event.type === "compaction_end") {
 			this.queued.clear();
+			this.approvalReasons.clear();
 			this.refresh();
 			if (this.session) this.collaboration.onSettled(this.session);
 		}
@@ -201,10 +243,15 @@ export class ShellControls {
 		if (decision === "allow") return undefined;
 		if (decision === "deny") return `Permission denied for ${tool}`;
 		const match = toolPermissionFingerprint(input);
+		const reasons = this.approvalReasons.get(tool);
+		const explanation = reasons?.get(match);
+		if (!explanation)
+			return `Approval reason required for ${clean(tool)}. Nothing was executed and no approval dialog was opened. Call tool_use permission.explain alone with tool=${JSON.stringify(tool)}, input set to the identical arguments, and reason stating the purpose and expected outcome; then retry the original call unchanged.`;
+		reasons?.delete(match);
 		const choices = ["Deny", "Allow once", "Allow for this session", "Always allow in this project"];
 		const directory = workspace === projectRoot ? "" : `\nWorking directory: ${clean(workspace)}`;
 		const answer = await this.ui.select(
-			`Approval required for ${clean(tool)}\nProject: ${clean(projectRoot)}${directory}\nArguments: ${clean(match)}\nNo matching allow rule`,
+			`Approval required for ${clean(tool)}\nProject: ${clean(projectRoot)}${directory}\nReason (AI-provided):\n${indentNoticeText(explanation)}\nArguments: ${clean(match)}\nNo matching allow rule`,
 			choices,
 			{ signal, blockedKind: "permission" },
 		);
@@ -263,6 +310,7 @@ export class ShellControls {
 			if (answer !== "Close terminals and exit") return false;
 		}
 		this.leaving = true;
+		this.approvalReasons.clear();
 		this.collaboration.shutdown();
 		await this.terminals.shutdown();
 		return true;

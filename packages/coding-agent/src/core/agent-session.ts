@@ -77,6 +77,7 @@ import {
 	estimateTokens,
 	generateBranchSummary,
 	prepareCompaction,
+	type SummarizationPrompts,
 	shouldCompact,
 	type TaskContinuationContext,
 } from "./compaction/index.ts";
@@ -2934,6 +2935,17 @@ export class AgentSession {
 	// Compaction
 	// =========================================================================
 
+	/**
+	 * Host-supplied summarization wording. Read on every compaction, so an edit applies to the next one;
+	 * returning undefined keeps Pi's built-in text.
+	 */
+	private _summarizationPrompts?: () => SummarizationPrompts | undefined;
+
+	/** Let the host replace the summarization wording. Pass undefined to go back to the built-in text. */
+	setSummarizationPrompts(provider: (() => SummarizationPrompts | undefined) | undefined): void {
+		this._summarizationPrompts = provider;
+	}
+
 	/** Generate Pi's built-in compaction summary for manual and automatic compaction. */
 	private async _runDefaultCompaction(
 		preparation: CompactionPreparation,
@@ -2959,6 +2971,7 @@ export class AgentSession {
 			this._summarizationRetryCallbacks({ source: "compaction", reason }),
 			undefined, // sessionId
 			continuation,
+			this._summarizationPrompts?.(),
 		);
 	}
 

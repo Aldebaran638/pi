@@ -5,7 +5,7 @@ import { getDistinctModelName, getModelSelectorSearchText } from "../src/modes/i
 // #5916
 describe("getDistinctModelName", () => {
 	it("hides names that restate the ID", () => {
-		expect(getDistinctModelName({ id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" })).toBeUndefined();
+		expect(getDistinctModelName({ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.5" })).toBeUndefined();
 		expect(getDistinctModelName({ id: "openai/gpt-oss-120b", name: "OpenAI: gpt-oss-120b" })).toBeUndefined();
 		expect(
 			getDistinctModelName({ id: "eu.anthropic.claude-sonnet-4-5-20250929-v1:0", name: "Claude Sonnet 4.5 (EU)" }),
@@ -34,7 +34,7 @@ describe("model selector search ranking", () => {
 			{ provider: "openrouter", id: "openai/gpt-oss-120b", name: "OpenAI: gpt-oss-120b" },
 			{ provider: "openrouter", id: "anthropic/claude-sonnet-4.5", name: "Anthropic: Claude Sonnet 4.5" },
 			{ provider: "openrouter", id: "anthropic/claude-opus-4.1", name: "Anthropic: Claude Opus 4.1" },
-			{ provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+			{ provider: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.5" },
 			{ provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1" },
 		];
 

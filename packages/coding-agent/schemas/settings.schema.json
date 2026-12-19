@@ -29,6 +29,35 @@
     "defaultThinkingLevel": {
       "$ref": "#/$defs/ModelThinkingLevel"
     },
+    "collaboration": {
+      "type": "object",
+      "properties": {
+        "plan": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "string",
+              "description": "Model reference in \"provider/model\" form."
+            },
+            "thinkingLevel": {
+              "$ref": "#/$defs/ModelThinkingLevel"
+            }
+          }
+        },
+        "normal": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "string",
+              "description": "Model reference in \"provider/model\" form."
+            },
+            "thinkingLevel": {
+              "$ref": "#/$defs/ModelThinkingLevel"
+            }
+          }
+        }
+      }
+    },
     "modelThinkingLevels": {
       "type": "object",
       "patternProperties": {

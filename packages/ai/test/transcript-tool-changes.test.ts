@@ -291,7 +291,7 @@ describe("transcript system messages", () => {
 	test("folds Anthropic updates into the system prompt without native support", async () => {
 		const model: Model<"anthropic-messages"> = {
 			...modelBase,
-			id: "claude-sonnet-4-5",
+			id: "claude-sonnet-4-6",
 			name: "Claude Sonnet 4.5",
 			api: "anthropic-messages",
 			provider: "anthropic",

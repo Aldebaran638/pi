@@ -78,13 +78,6 @@ describe("getSupportedThinkingLevels", () => {
 		expect(getSupportedThinkingLevels(model!)).not.toContain("off");
 	});
 
-	it("does not include xhigh or max for Claude Sonnet 4.5", () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5");
-		expect(model).toBeDefined();
-		expect(getSupportedThinkingLevels(model!)).not.toContain("xhigh");
-		expect(getSupportedThinkingLevels(model!)).not.toContain("max");
-	});
-
 	it.each([
 		"gpt-5.6-sol",
 		"gpt-5.6-terra",

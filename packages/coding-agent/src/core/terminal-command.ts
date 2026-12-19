@@ -34,6 +34,10 @@ export function frameTerminalCommand(command: string, id: string, shell: Termina
 	return `${script}\r`;
 }
 
+const FRAME_PREFIX = "\x1b]pi-command;";
+// Any command's frame, used to drop one that belongs to a command this decoder does not own.
+const FOREIGN = FRAME_PREFIX;
+
 /** Recognizes one command's marker even when PTY chunks split it, without mistaking silence for completion. */
 export class TerminalCommandDecoder {
 	private readonly prefix: string;
@@ -41,7 +45,7 @@ export class TerminalCommandDecoder {
 	private completed = false;
 
 	constructor(id: string) {
-		this.prefix = `\x1b]pi-command;${id};`;
+		this.prefix = `${FRAME_PREFIX}${id};`;
 	}
 
 	/** Returns output and at most one completion event; completion markers are not part of the transcript. */
@@ -51,6 +55,17 @@ export class TerminalCommandDecoder {
 		const events: TerminalCommandEvent[] = [];
 		while (this.buffer) {
 			const start = this.buffer.indexOf(this.prefix);
+			// A frame belonging to a command that was interrupted or abandoned is noise: drop it instead
+			// of handing its marker to the model as ordinary output.
+			const foreign = this.buffer.indexOf(FOREIGN);
+			if (start < 0 && foreign >= 0) {
+				if (foreign) events.push({ kind: "output", data: this.buffer.slice(0, foreign) });
+				this.buffer = this.buffer.slice(foreign);
+				const end = this.buffer.indexOf("\x07", FOREIGN.length);
+				if (end < 0) break;
+				this.buffer = this.buffer.slice(end + 1);
+				continue;
+			}
 			if (start < 0) {
 				const escapeIndex = this.buffer.lastIndexOf("\x1b");
 				const keep =

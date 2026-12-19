@@ -44,6 +44,7 @@ function execute(id: string, command: string) {
 describe.skipIf(process.platform === "win32")("terminal completion notices", () => {
 	it("does not wake on intermediate output and reports one completed command with its exit code", async () => {
 		const harness = await createHarness({ sessionManager: SessionManager.inMemory(directory) });
+		harness.sessionManager.appendCustomEntry("tool-permission-mode", { mode: "allow" });
 		const controls = new ShellControls(
 			directory,
 			createTestUiContext({ select: async (_title, choices) => choices[1] }),
@@ -98,6 +99,7 @@ describe.skipIf(process.platform === "win32")("terminal completion notices", () 
 
 	it("batches commands completing while the model is streaming", async () => {
 		const harness = await createHarness({ sessionManager: SessionManager.inMemory(directory) });
+		harness.sessionManager.appendCustomEntry("tool-permission-mode", { mode: "allow" });
 		const controls = new ShellControls(
 			directory,
 			createTestUiContext({ select: async (_title, choices) => choices[1] }),
@@ -147,6 +149,7 @@ describe.skipIf(process.platform === "win32")("terminal completion notices", () 
 			provider: "terminal-notice-other",
 			sessionManager: SessionManager.inMemory(directory),
 		});
+		original.sessionManager.appendCustomEntry("tool-permission-mode", { mode: "allow" });
 		const statuses = new Map<string, string | undefined>();
 		const controls = new ShellControls(
 			directory,

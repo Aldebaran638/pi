@@ -23,7 +23,9 @@ export interface QuestionRequest {
 export type QuestionAnswer =
 	| { status: "answered"; answer: string; option?: number; options?: number[]; customAnswer?: string }
 	| { status: "deferred"; draft: QuestionDraft }
-	| { status: "cancelled" | "skipped" };
+	| { status: "cancelled" | "skipped" }
+	/** The dialog was released for a handoff: the question stays open and is asked again later. */
+	| { status: "released" };
 
 /** Displays a question and resolves its answer; resolve cancelled on dismissal or abort. */
 export type QuestionHandler = (request: QuestionRequest, signal?: AbortSignal) => Promise<QuestionAnswer>;

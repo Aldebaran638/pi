@@ -53,7 +53,7 @@ interface ProviderModelPair {
 
 const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 	// Anthropic
-	{ provider: "anthropic", model: "claude-sonnet-4-5", label: "anthropic-claude-sonnet-4-5" },
+	{ provider: "anthropic", model: "claude-sonnet-4-6", label: "anthropic-claude-sonnet-4-5" },
 	// Google
 	{ provider: "google", model: "gemini-3-flash-preview", label: "google-gemini-3-flash-preview" },
 	// OpenAI
@@ -63,7 +63,7 @@ const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 		label: "openai-completions-gpt-4o-mini",
 		apiOverride: "openai-completions",
 	},
-	{ provider: "openai", model: "gpt-5-mini", label: "openai-responses-gpt-5-mini" },
+	{ provider: "openai", model: "gpt-5.4-mini", label: "openai-responses-gpt-5-mini" },
 	{ provider: "azure", model: "gpt-4o-mini", label: "azure-gpt-4o-mini" },
 	// OpenAI Codex
 	{ provider: "openai-codex", model: "gpt-6.1-sol", label: "openai-codex-gpt-6.1-sol" },
@@ -92,7 +92,7 @@ const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 	},
 	{
 		provider: "cloudflare-ai-gateway",
-		model: "claude-sonnet-4-5",
+		model: "claude-sonnet-4-6",
 		label: "cloudflare-gateway-claude-sonnet-4-5",
 		upstreamApiKeyEnv: "ANTHROPIC_API_KEY",
 	},
@@ -121,7 +121,7 @@ const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 	{ provider: "minimax-cn", model: "MiniMax-M2.7", label: "minimax-m2.7" },
 	// OpenCode Zen
 	{ provider: "opencode", model: "big-pickle", label: "zen-big-pickle" },
-	{ provider: "opencode", model: "claude-sonnet-4-5", label: "zen-claude-sonnet-4-5" },
+	{ provider: "opencode", model: "claude-sonnet-4-6", label: "zen-claude-sonnet-4-5" },
 	{ provider: "opencode", model: "gemini-3-flash", label: "zen-gemini-3-flash" },
 	{ provider: "opencode", model: "glm-4.7-free", label: "zen-glm-4.7-free" },
 	{ provider: "opencode", model: "gpt-5.2-codex", label: "zen-gpt-5.2-codex" },
@@ -149,7 +149,7 @@ const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 	},
 	{
 		provider: "qwen-token-plan-individual",
-		model: "glm-5.2",
+		model: "glm-5.3",
 		label: "qwen-token-plan-individual-glm-5.2",
 	},
 	{
@@ -164,7 +164,7 @@ const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 	},
 	{
 		provider: "qwen-token-plan-individual-cn",
-		model: "glm-5.2",
+		model: "glm-5.3",
 		label: "qwen-token-plan-individual-cn-glm-5.2",
 	},
 ];

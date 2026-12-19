@@ -116,7 +116,11 @@ export function evaluateToolPermission(
 		)
 	)
 		return "allow";
-	if (projectFile || ["terminal.list", "terminal.read", "question.ask", "plan.submit"].includes(tool)) return "allow";
+	if (
+		projectFile ||
+		["terminal.list", "terminal.read", "question.ask", "plan.submit", "permission.explain"].includes(tool)
+	)
+		return "allow";
 	return mode === "strict" ? "deny" : mode;
 }
 

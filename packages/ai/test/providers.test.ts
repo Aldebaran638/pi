@@ -70,7 +70,7 @@ describe("builtin providers", () => {
 			expect(list.length).toBeGreaterThan(0);
 			expect(list.every((m) => m.provider === provider.id)).toBe(true);
 		}
-		expect(getBuiltinModel("radius", "balanced")).toMatchObject({
+		expect(getBuiltinModel("radius", "claude-fable-5")).toMatchObject({
 			api: "pi-messages",
 			provider: "radius",
 		});
@@ -199,7 +199,6 @@ describe("builtin providers", () => {
 			["github-copilot", "gpt-6.1-terra"],
 			["github-copilot", "claude-opus-5.5"],
 			["github-copilot", "claude-opus-4.8"],
-			["github-copilot", "kimi-k3"],
 			// #12316
 			["github-copilot", "gpt-5.3-codex"],
 			["github-copilot", "mai-code-2-flash"],
@@ -210,10 +209,10 @@ describe("builtin providers", () => {
 			["fireworks", "accounts/fireworks/models/deepseek-v4p1-flash"],
 			["openai", "gpt-4.1"],
 			["openai", "gpt-5.2"],
-			["anthropic", "claude-sonnet-4-5"],
+			["anthropic", "claude-sonnet-4-6"],
 			["google", "gemini-2.5-pro"],
 			["opencode", "gpt-5.2"],
-			["opencode", "claude-sonnet-4-5"],
+			["opencode", "claude-sonnet-4-6"],
 			["github-copilot", "claude-sonnet-4.6"],
 			["github-copilot", "grok-4.7"],
 			["deepseek", "deepseek-flash"],
@@ -271,7 +270,9 @@ describe("builtin providers", () => {
 				);
 			}
 		}
-		expect(models.getModel("github-copilot", "kimi-k3")?.compat).not.toHaveProperty("supportsMidConvoToolAdditions");
+		expect(models.getModel("github-copilot", "kimi-k3.1-pro")?.compat).not.toHaveProperty(
+			"supportsMidConvoToolAdditions",
+		);
 		expect(models.getModel("openrouter", "openai/gpt-5.6-terra")?.compat).not.toHaveProperty(
 			"supportsMidConvoToolAdditions",
 		);

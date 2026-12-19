@@ -24,7 +24,7 @@ export type TerminalCommandInfo = {
 	sessionId: string;
 	command: string;
 	startedAt: number;
-} & ({ state: "running" } | { state: "finished"; exitCode: number; finishedAt: number });
+} & ({ state: "running" } | { state: "finished"; exitCode: number; finishedAt: number; interrupted?: boolean });
 
 export type TerminalCommandResult = TerminalCommandInfo & {
 	state: "finished";
@@ -60,6 +60,8 @@ interface TerminalEntry {
 	closing?: Promise<void>;
 	shell: TerminalShell | "untracked";
 	pending?: { info: TerminalCommandInfo; decoder: TerminalCommandDecoder; startOffset: number };
+	// Set when a command was interrupted: its remaining text is discarded until its frame arrives.
+	draining?: TerminalCommandDecoder;
 }
 
 const require = createRequire(isBunBinary ? getPackageJsonPath() : import.meta.url);
@@ -119,6 +121,14 @@ export class PersistentTerminals {
 		this.entries.set(info.id, entry);
 		trackDetachedChildPid(pty.pid);
 		const dataSubscription = pty.onData((data) => {
+			// An interrupted command keeps writing for a moment. Drop that tail instead of showing it as
+			// the next command's output; its own completion frame ends the drain.
+			if (entry.draining) {
+				if (entry.draining.push(data).some((event) => event.kind === "completed")) entry.draining = undefined;
+				for (const listener of entry.listeners) listener();
+				this.changed();
+				return;
+			}
 			if (entry.pending) {
 				for (const event of entry.pending.decoder.push(data)) {
 					switch (event.kind) {
@@ -215,16 +225,25 @@ export class PersistentTerminals {
 		};
 	}
 
-	/** Returns recent output for the user without advancing the model's read cursor. */
+	/** Returns recent output for the user without advancing the model's read cursor, keeping colour. */
 	preview(sessionId: string, id: string): string {
-		return cleanTerminalOutput(this.get(sessionId, id).output);
+		return paintTerminalOutput(this.get(sessionId, id).output);
 	}
 
 	/** Submits one grouped command, keeping shell state and reporting an explicit completion exactly once. */
-	execute(sessionId: string, id: string, command: string): TerminalCommandInfo {
+	execute(sessionId: string, id: string, command: string, options?: { interrupt?: boolean }): TerminalCommandInfo {
 		const entry = this.get(sessionId, id);
 		if (entry.info.state !== "open") throw new Error("Terminal is not open");
-		if (entry.pending) throw new Error("A command is already running; use terminal.write for interactive input");
+		// A new command wins over an unfinished drain: the worst case is one stale line, not silent output.
+		entry.draining = undefined;
+		if (entry.pending) {
+			if (!options?.interrupt)
+				throw new Error("A command is already running; use terminal.interrupt to stop it, then run this command");
+			// Ctrl-C ends the running command; the shell reads the new one once it is back at the prompt.
+			// The old command is reported as interrupted so its slot is free immediately.
+			entry.pty.write("\u0003");
+			this.abandon(entry);
+		}
 		if (entry.shell === "untracked")
 			throw new Error("Tracked commands require Bash or PowerShell; configure shellPath to use Bash");
 		const info: TerminalCommandInfo = {
@@ -240,6 +259,14 @@ export class PersistentTerminals {
 		entry.pty.write(frameTerminalCommand(command, info.id, entry.shell));
 		this.changed();
 		return info;
+	}
+
+	/** Sends Ctrl-C to the running command; its completion still arrives with the shell's exit code. */
+	interrupt(sessionId: string, id: string): TerminalInfo {
+		const entry = this.get(sessionId, id);
+		if (entry.info.state !== "open") throw new Error("Terminal is not open");
+		if (entry.pending) entry.pty.write("\u0003");
+		return entry.info;
 	}
 
 	/** Lists completed commands awaiting delivery to the owning session. Reading output does not consume results. */
@@ -300,6 +327,21 @@ export class PersistentTerminals {
 		entry.pending = undefined;
 	}
 
+	/** Frees the command slot after Ctrl-C without queueing a completion the caller did not wait for. */
+	private abandon(entry: TerminalEntry): void {
+		const pending = entry.pending;
+		if (!pending) return;
+		// Keep the old decoder as a drain: whatever the interrupted command still writes is dropped
+		// until its own completion frame arrives, so the next command starts from a clean line.
+		entry.draining = pending.decoder;
+		entry.info = {
+			...entry.info,
+			command: { ...pending.info, state: "finished", exitCode: 130, finishedAt: Date.now(), interrupted: true },
+		};
+		entry.pending = undefined;
+		this.changed();
+	}
+
 	private get(sessionId: string, id: string): TerminalEntry {
 		const entry = this.entries.get(id);
 		if (!entry || entry.info.sessionId !== sessionId) throw new Error("Unknown terminal in this session");
@@ -338,4 +380,34 @@ export class PersistentTerminals {
 /** Removes terminal escape sequences and unsafe controls before output reaches a model or Pi's renderer. */
 export function cleanTerminalOutput(text: string): string {
 	return sanitizeBinaryOutput(stripVTControlCharacters(text)).replace(/[\r\x7f-\x9f]/g, "");
+}
+
+// SGR (colour and weight) is the only escape family a screen renders as text style. Everything else
+// moves the cursor or sets the title, which would corrupt a plain output block.
+const SGR = /^\u001b\[([0-9;:]*)m/;
+const ESCAPE = /^\u001b\[[0-9;:?<>=!]*[ -/]*[@-~]|^\u001b\][^\u0007\u001b]{0,512}(?:\u0007|\u001b\\)/;
+
+/** Keeps colour codes and drops every other escape, so a screen shows what the PTY wrote without cursor noise. */
+export function paintTerminalOutput(text: string): string {
+	if (!text.includes("\u001b")) return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+	let kept = "";
+	let index = 0;
+	while (index < text.length) {
+		const next = text.indexOf("\u001b", index);
+		if (next < 0) {
+			kept += text.slice(index);
+			break;
+		}
+		kept += text.slice(index, next);
+		const rest = text.slice(next, next + 520);
+		const match = SGR.exec(rest) ?? ESCAPE.exec(rest);
+		if (!match) {
+			index = next + 1;
+			continue;
+		}
+		if (SGR.test(rest)) kept += match[0];
+		index = next + match[0].length;
+	}
+	// ESC (0x1b) stays only inside the codes kept above; every other control byte goes.
+	return kept.replace(/[\u0000-\u0008\u000b-\u001a\u001c-\u001f\u007f]/g, "");
 }

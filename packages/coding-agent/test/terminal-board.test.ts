@@ -20,6 +20,7 @@ const invalidTerminals: JsonObject[] = [
 describe("terminal board", () => {
 	it.each(invalidTerminals)("rejects blank terminal metadata: $name", async (input) => {
 		const harness = await createHarness();
+		harness.sessionManager.appendCustomEntry("tool-permission-mode", { mode: "allow" });
 		const controls = new ShellControls(
 			harness.tempDir,
 			createTestUiContext({ select: async (_title, options) => options[1] }),

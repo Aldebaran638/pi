@@ -102,12 +102,23 @@ describe("tool permissions", () => {
 		const original = SessionManager.create(workspace, sessionDir);
 		const select = vi.fn(async (_title: string, choices: string[]) => choices[2]);
 		const ui = createTestUiContext({ select });
-		async function runCommand(sessionManager: SessionManager) {
+		async function runCommand(sessionManager: SessionManager, reason?: string) {
 			const harness = await createHarness({ sessionManager });
 			const controls = new ShellControls(agentDir, ui);
 			try {
 				await controls.attach(harness.session);
 				harness.setResponses([
+					...(reason
+						? [
+								fauxAssistantMessage(
+									fauxToolCall("tool_use", {
+										action: "permission.explain",
+										input: { tool: "bash", input: { command: "printf approved" }, reason },
+									}),
+									{ stopReason: "toolUse" },
+								),
+							]
+						: []),
 					fauxAssistantMessage(fauxToolCall("bash", { command: "printf approved" }), { stopReason: "toolUse" }),
 					fauxAssistantMessage("Done"),
 				]);
@@ -118,7 +129,7 @@ describe("tool permissions", () => {
 				harness.cleanup();
 			}
 		}
-		await runCommand(original);
+		await runCommand(original, "Verify that the session grant permits this command.");
 		expect(select).toHaveBeenCalledTimes(1);
 		const path = join(directory, ".pi", "tool-permissions.json");
 		expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject([{ sessionId: original.getSessionId() }]);
@@ -127,7 +138,7 @@ describe("tool permissions", () => {
 		if (!sessionFile) throw new Error("Expected a saved session");
 		await runCommand(SessionManager.open(sessionFile));
 		expect(select).toHaveBeenCalledTimes(1);
-		await runCommand(SessionManager.create(workspace, sessionDir));
+		await runCommand(SessionManager.create(workspace, sessionDir), "Verify approval in a new session.");
 		expect(select).toHaveBeenCalledTimes(2);
 	});
 
@@ -139,6 +150,17 @@ describe("tool permissions", () => {
 		try {
 			await controls.attach(harness.session);
 			harness.setResponses([
+				fauxAssistantMessage(
+					fauxToolCall("tool_use", {
+						action: "permission.explain",
+						input: {
+							tool: "bash",
+							input: { command: "printf denied" },
+							reason: "Test the user's denial of a command.",
+						},
+					}),
+					{ stopReason: "toolUse" },
+				),
 				fauxAssistantMessage(
 					[
 						fauxToolCall("bash", { command: "pwd" }, { id: "before" }),
@@ -159,6 +181,7 @@ describe("tool permissions", () => {
 					entry.type === "message" && entry.message.role === "toolResult" ? [entry.message] : [],
 				);
 			expect(results).toMatchObject([
+				{ toolName: "tool_use", isError: false, details: { status: "recorded" } },
 				{ toolCallId: "before", isError: true, content: [{ text: "Operation aborted" }] },
 				{ toolCallId: "denied", isError: true, content: [{ text: "User denied permission for bash." }] },
 				{ toolCallId: "after", isError: true, content: [{ text: "Operation aborted" }] },

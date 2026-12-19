@@ -547,7 +547,19 @@ export function findCutPoint(
 // Summarization
 // ============================================================================
 
-const SUMMARIZATION_PROMPT = `The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
+/**
+ * Summarization text a host may override. Every field is optional: an omitted one keeps the built-in
+ * wording, so a host that sets nothing sees exactly today's behaviour.
+ */
+export interface SummarizationPrompts {
+	system?: string;
+	initial?: string;
+	update?: string;
+	turnPrefix?: string;
+}
+
+/** Summarization text; exported so a host can show it and, in a later step, replace it. */
+export const SUMMARIZATION_PROMPT = `The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
 
 Use this EXACT format:
 
@@ -617,7 +629,8 @@ Use this EXACT format:
 
 Keep each section concise. Preserve exact file paths, function names, and error messages.`;
 
-const UPDATE_SUMMARIZATION_PROMPT = `The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
+/** Summarization text; exported so a host can show it and, in a later step, replace it. */
+export const UPDATE_SUMMARIZATION_PROMPT = `The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
 
 ${UPDATE_SUMMARIZATION_INSTRUCTIONS}`;
 
@@ -722,9 +735,9 @@ export async function generateSummary(
 }
 
 /** Build the provider context for a standalone summary request. */
-function buildSummarizationContext(promptText: string): TranscriptContext {
+function buildSummarizationContext(promptText: string, systemPrompt = SUMMARIZATION_SYSTEM_PROMPT): TranscriptContext {
 	return normalizeContext({
-		systemPrompt: SUMMARIZATION_SYSTEM_PROMPT,
+		systemPrompt,
 		messages: [
 			{
 				role: "user",
@@ -753,9 +766,12 @@ export async function generateSummaryWithUsage(
 	callbacks?: RetryCallbacks,
 	sessionId?: string,
 	continuation?: TaskContinuationContext,
+	prompts?: SummarizationPrompts,
 ): Promise<{ text: string; usage: Usage; nextStep?: string }> {
 	// Use update prompt if we have a previous summary, otherwise initial prompt
-	let basePrompt = previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT;
+	let basePrompt = previousSummary
+		? (prompts?.update ?? UPDATE_SUMMARIZATION_PROMPT)
+		: (prompts?.initial ?? SUMMARIZATION_PROMPT);
 	if (customInstructions) {
 		basePrompt = `${basePrompt}\n\nAdditional focus: ${customInstructions}`;
 	}
@@ -777,7 +793,7 @@ export async function generateSummaryWithUsage(
 
 	const response = await completeSummarization(
 		model,
-		buildSummarizationContext(promptText),
+		buildSummarizationContext(promptText, prompts?.system),
 		completionOptions,
 		streamFn,
 		retry,
@@ -974,7 +990,8 @@ export function prepareCompaction(
 // Main compaction function
 // ============================================================================
 
-const TURN_PREFIX_SUMMARIZATION_PROMPT = `The messages above are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.
+/** Summarization text; exported so a host can show it and, in a later step, replace it. */
+export const TURN_PREFIX_SUMMARIZATION_PROMPT = `The messages above are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.
 
 Create a concise checkpoint of the user's request and the progress shown above. This checkpoint will be placed before the later messages so the conversation can continue with the necessary context.
 
@@ -1011,6 +1028,7 @@ export async function compact(
 	callbacks?: RetryCallbacks,
 	sessionId?: string,
 	continuation?: TaskContinuationContext,
+	prompts?: SummarizationPrompts,
 ): Promise<CompactionResult & { nextStep?: string }> {
 	const {
 		firstKeptEntryId,
@@ -1046,6 +1064,8 @@ export async function compact(
 				retry,
 				callbacks,
 				sessionId,
+				undefined,
+				prompts,
 			);
 			historyText = historyResult.text;
 			historyUsage = historyResult.usage;
@@ -1064,6 +1084,7 @@ export async function compact(
 			sessionId,
 			customInstructions,
 			continuation,
+			prompts,
 		);
 		// Merge into single summary
 		summary = `${historyText}\n\n---\n\n**Turn Context (split turn):**\n\n${turnPrefixResult.text}`;
@@ -1087,6 +1108,7 @@ export async function compact(
 			callbacks,
 			sessionId,
 			continuation,
+			prompts,
 		);
 		summary = result.text;
 		summaryUsage = result.usage;
@@ -1128,10 +1150,11 @@ async function generateTurnPrefixSummary(
 	sessionId?: string,
 	customInstructions?: string,
 	continuation?: TaskContinuationContext,
+	prompts?: SummarizationPrompts,
 ): Promise<{ text: string; usage: Usage; nextStep?: string }> {
 	const llmMessages = convertToLlm(messages);
 	const conversationText = serializeConversation(llmMessages);
-	let promptText = `# Conversation\n${conversationText}\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
+	let promptText = `# Conversation\n${conversationText}\n\n# Instructions\n${prompts?.turnPrefix ?? TURN_PREFIX_SUMMARIZATION_PROMPT}`;
 	if (customInstructions) {
 		promptText = `${promptText}\n\nAdditional focus: ${customInstructions}`;
 	}
@@ -1139,7 +1162,7 @@ async function generateTurnPrefixSummary(
 
 	const response = await completeSummarization(
 		model,
-		buildSummarizationContext(promptText),
+		buildSummarizationContext(promptText, prompts?.system),
 		createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId),
 		streamFn,
 		retry,
