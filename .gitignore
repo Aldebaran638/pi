@@ -46,3 +46,9 @@ plans/
 .pi/settings.json
 collect.sh
 packages/agent/docs/extensions/pi-server-artifact/index.md
+
+# Pi Mobile 运行时数据：灵感池按目录存、工具权限表由宿主写，都不是源码
+.pi/ideas/
+.pi/tool-permissions.json
+# 交付截图与临时产物
+uploads/
