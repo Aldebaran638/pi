@@ -32,6 +32,19 @@ describe("tool permissions", () => {
 		}
 	});
 
+	it("allows tool feedback submission without an approval dialog unless explicitly denied", () => {
+		// feedback.submit writes a note to Mobile's own global feedback file, never a project file.
+		const request = {
+			tool: "feedback.submit",
+			workspace: directory,
+			input: { text: "grep lacks a context-lines flag" },
+		};
+		for (const mode of ["strict", "ask", "allow"] as const) {
+			expect(evaluateToolPermission(request, [], mode)).toBe("allow");
+			expect(evaluateToolPermission(request, [{ tool: "feedback.submit", decision: "deny" }], mode)).toBe("deny");
+		}
+	});
+
 	it("applies all modes and gives matching deny rules priority across command tools", () => {
 		const request = { tool: "bash", workspace: directory, input: { command: "git status --short && mystery" } };
 		expect(evaluateToolPermission(request, [], "strict")).toBe("deny");
