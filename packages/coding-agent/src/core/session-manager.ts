@@ -2008,21 +2008,35 @@ export class SessionManager {
 				abortSignal,
 			);
 			const allFiles = dirFiles.flat();
-			// 只要最近 N 个时，按文件名（自带 ISO 时间戳）排序就够，省掉对每个文件 stat：
-			// 513 个文件 stat 一遍在 WSL 上要 1.9 秒。
+			// 只要最近 N 个：按文件 mtime 排。不能按文件名排——文件名里的时间戳是「创建时间」，
+			// 老会话续聊以后 mtime 是现在，却会沉到后面（侧栏「最近会话」就看不到当前在聊的会话）。
 			const limited = options?.limit && options.limit > 0;
 			if (limited) {
-				const recent = allFiles
-					.sort((a, b) => basename(b).localeCompare(basename(a)))
-					.slice(0, options!.limit!)
-					.map((filePath): SessionFileCandidate => ({ path: filePath }));
+				const withStats = await mapWithConcurrency(
+					allFiles,
+					MAX_CONCURRENT_SESSION_DISCOVERY_LOADS,
+					async (filePath): Promise<SessionFileCandidate> => {
+						try {
+							return { path: filePath, stats: await stat(filePath) };
+						} catch {
+							return { path: filePath };
+						}
+					},
+					abortSignal,
+				);
+				const recent = withStats
+					.sort((a, b) => (b.stats?.mtimeMs ?? 0) - (a.stats?.mtimeMs ?? 0))
+					.slice(0, options!.limit!);
 				let limitedLoaded = 0;
 				let limitedPartial: SessionInfo[] | undefined;
 				const limitedResults = await buildSessionInfosWithConcurrency(
 					recent,
 					(info, index) => {
 						limitedLoaded++;
-						if (info) (limitedPartial ??= []).push(info);
+						if (info) {
+							limitedPartial ??= [];
+							limitedPartial.push(info);
+						}
 						const publishPartial =
 							index === 0 ||
 							limitedLoaded % ALL_SESSION_LIST_PUBLISH_INTERVAL === 0 ||
@@ -2030,7 +2044,7 @@ export class SessionManager {
 						progress?.(
 							limitedLoaded,
 							recent.length,
-							publishPartial ? sortSessionInfos([...limitedPartial]) : undefined,
+							publishPartial && limitedPartial ? sortSessionInfos(limitedPartial) : undefined,
 						);
 					},
 					abortSignal,
