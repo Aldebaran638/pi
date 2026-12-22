@@ -804,6 +804,8 @@ function getMessageActivityTime(entry: SessionMessageEntry): number | undefined 
 interface BuildSessionInfoOptions {
 	/** Mobile 的会话列表只要元数据：不拼接 allMessagesText（513 条会话拼全文要 8 秒以上）。 */
 	text?: boolean;
+	/** 只解析最近修改的 N 个会话（侧栏「最近会话」只要 10 条，不必扫完全部 513 个文件）。 */
+	limit?: number;
 }
 
 async function buildSessionInfo(
@@ -2023,13 +2025,14 @@ export class SessionManager {
 					(b.stats?.mtimeMs ?? Number.NEGATIVE_INFINITY) - (a.stats?.mtimeMs ?? Number.NEGATIVE_INFINITY) ||
 					basename(b.path).localeCompare(basename(a.path)),
 			);
+			const wanted = options?.limit && options.limit > 0 ? candidates.slice(0, options.limit) : candidates;
 
-			const totalFiles = candidates.length;
+			const totalFiles = wanted.length;
 			let loaded = 0;
 			let firstCandidateLoaded = false;
 			const partialSessions: SessionInfo[] = [];
 			const results = await buildSessionInfosWithConcurrency(
-				candidates,
+				wanted,
 				(info, index) => {
 					loaded++;
 					if (index === 0) firstCandidateLoaded = true;
