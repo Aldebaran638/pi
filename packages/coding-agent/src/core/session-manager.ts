@@ -801,11 +801,18 @@ function getMessageActivityTime(entry: SessionMessageEntry): number | undefined 
 	return Number.isNaN(t) ? undefined : t;
 }
 
+interface BuildSessionInfoOptions {
+	/** Mobile 的会话列表只要元数据：不拼接 allMessagesText（513 条会话拼全文要 8 秒以上）。 */
+	text?: boolean;
+}
+
 async function buildSessionInfo(
 	filePath: string,
 	signal?: AbortSignal,
 	fileStats?: Stats,
+	options?: BuildSessionInfoOptions,
 ): Promise<SessionInfo | null> {
+	const wantText = options?.text !== false;
 	try {
 		const stats = fileStats ?? (await stat(filePath));
 		let header: SessionHeader | null = null;
@@ -852,7 +859,7 @@ async function buildSessionInfo(
 				const textContent = extractTextContent(message);
 				if (!textContent) continue;
 
-				allMessages.push(textContent);
+				if (wantText) allMessages.push(textContent);
 				if (!firstMessage && message.role === "user") {
 					firstMessage = textContent;
 				}
@@ -937,12 +944,13 @@ function buildSessionInfosWithConcurrency(
 	files: SessionFileCandidate[],
 	onLoaded: (info: SessionInfo | null, index: number) => void,
 	signal?: AbortSignal,
+	options?: BuildSessionInfoOptions,
 ): Promise<(SessionInfo | null)[]> {
 	return mapWithConcurrency(
 		files,
 		MAX_CONCURRENT_SESSION_INFO_LOADS,
 		async (file, index) => {
-			const info = await buildSessionInfo(file.path, signal, file.stats);
+			const info = await buildSessionInfo(file.path, signal, file.stats, options);
 			onLoaded(info, index);
 			return info;
 		},
@@ -954,6 +962,7 @@ async function listSessionsFromDir(
 	dir: string,
 	onProgress?: SessionListProgress,
 	signal?: AbortSignal,
+	options?: BuildSessionInfoOptions,
 ): Promise<SessionInfo[]> {
 	signal?.throwIfAborted();
 	if (!existsSync(dir)) return [];
@@ -977,6 +986,7 @@ async function listSessionsFromDir(
 				onProgress?.(loaded, total, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
 			},
 			signal,
+			options,
 		);
 		return results.filter((info): info is SessionInfo => info !== null);
 	} catch {
@@ -1955,6 +1965,7 @@ export class SessionManager {
 		sessionDirOrOnProgress?: string | SessionListProgress,
 		onProgressOrSignal?: SessionListProgress | AbortSignal,
 		signal?: AbortSignal,
+		options?: BuildSessionInfoOptions,
 	): Promise<SessionInfo[]> {
 		const customSessionDir =
 			typeof sessionDirOrOnProgress === "string" ? normalizePath(sessionDirOrOnProgress) : undefined;
@@ -1970,7 +1981,7 @@ export class SessionManager {
 				: (onProgressOrSignal ?? signal);
 		abortSignal?.throwIfAborted();
 		if (customSessionDir) {
-			return sortSessionInfos(await listSessionsFromDir(customSessionDir, progress, abortSignal));
+			return sortSessionInfos(await listSessionsFromDir(customSessionDir, progress, abortSignal, options));
 		}
 
 		const sessionsDir = getSessionsDir();
@@ -2029,6 +2040,7 @@ export class SessionManager {
 					progress?.(loaded, totalFiles, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
 				},
 				abortSignal,
+				options,
 			);
 
 			return sortSessionInfos(results.filter((info): info is SessionInfo => info !== null));
