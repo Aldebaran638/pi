@@ -2008,6 +2008,36 @@ export class SessionManager {
 				abortSignal,
 			);
 			const allFiles = dirFiles.flat();
+			// 只要最近 N 个时，按文件名（自带 ISO 时间戳）排序就够，省掉对每个文件 stat：
+			// 513 个文件 stat 一遍在 WSL 上要 1.9 秒。
+			const limited = options?.limit && options.limit > 0;
+			if (limited) {
+				const recent = allFiles
+					.sort((a, b) => basename(b).localeCompare(basename(a)))
+					.slice(0, options!.limit!)
+					.map((filePath): SessionFileCandidate => ({ path: filePath }));
+				let limitedLoaded = 0;
+				let limitedPartial: SessionInfo[] | undefined;
+				const limitedResults = await buildSessionInfosWithConcurrency(
+					recent,
+					(info, index) => {
+						limitedLoaded++;
+						if (info) (limitedPartial ??= []).push(info);
+						const publishPartial =
+							index === 0 ||
+							limitedLoaded % ALL_SESSION_LIST_PUBLISH_INTERVAL === 0 ||
+							limitedLoaded === recent.length;
+						progress?.(
+							limitedLoaded,
+							recent.length,
+							publishPartial ? sortSessionInfos([...limitedPartial]) : undefined,
+						);
+					},
+					abortSignal,
+					options,
+				);
+				return sortSessionInfos(limitedResults.filter((info): info is SessionInfo => info !== null));
+			}
 			const candidates = await mapWithConcurrency(
 				allFiles,
 				MAX_CONCURRENT_SESSION_DISCOVERY_LOADS,
@@ -2025,14 +2055,12 @@ export class SessionManager {
 					(b.stats?.mtimeMs ?? Number.NEGATIVE_INFINITY) - (a.stats?.mtimeMs ?? Number.NEGATIVE_INFINITY) ||
 					basename(b.path).localeCompare(basename(a.path)),
 			);
-			const wanted = options?.limit && options.limit > 0 ? candidates.slice(0, options.limit) : candidates;
-
-			const totalFiles = wanted.length;
+			const totalFiles = candidates.length;
 			let loaded = 0;
 			let firstCandidateLoaded = false;
 			const partialSessions: SessionInfo[] = [];
 			const results = await buildSessionInfosWithConcurrency(
-				wanted,
+				candidates,
 				(info, index) => {
 					loaded++;
 					if (index === 0) firstCandidateLoaded = true;
