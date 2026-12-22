@@ -153,8 +153,11 @@ export class PersistentTerminals {
 			untrackDetachedChildPid(pty.pid);
 			dataSubscription.dispose();
 			exitSubscription.dispose();
-			onExit();
+			// 退出即移除：跟关闭一样，列表里不再留已退出的壳，避免一次会话里越堆越多。
+			this.entries.delete(entry.info.id);
 			for (const listener of entry.listeners) listener();
+			entry.listeners.clear();
+			onExit();
 			this.changed();
 		});
 		this.changed();
@@ -306,7 +309,12 @@ export class PersistentTerminals {
 
 	/** Closes all live PTYs before Pi exits. */
 	async closeAll(): Promise<void> {
-		await Promise.all([...this.entries.values()].map((entry) => this.close(entry.info.sessionId, entry.info.id)));
+		// 快照里的终端可能在关之前已经自然退出并被移出列表；那不算错误。
+		await Promise.all(
+			[...this.entries.values()].map((entry) =>
+				this.close(entry.info.sessionId, entry.info.id).catch(() => undefined),
+			),
+		);
 	}
 
 	private appendOutput(entry: TerminalEntry, data: string): void {
@@ -376,7 +384,9 @@ export class PersistentTerminals {
 			}
 		} finally {
 			// A failed process listing must not leave the terminal itself open during shutdown.
-			if (this.get(entry.info.sessionId, entry.info.id).info.state !== "exited") {
+			// A natural exit removes the entry, so a missing entry also skips the kill.
+			const current = this.entries.get(entry.info.id);
+			if (current && current.info.state !== "exited") {
 				killProcessTree(entry.pty.pid);
 				for (const pid of pids.slice(1).reverse()) killProcessTree(pid);
 			}

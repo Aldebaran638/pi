@@ -112,10 +112,9 @@ describe.skipIf(process.platform === "win32")("terminal controls", () => {
 			await controls.attach(original.session);
 			const closed = await call(original, "terminal.close", { id: terminal.id });
 			expect(closed).toMatchObject({ isError: false, details: { id: terminal.id, state: "exited" } });
-			expect((await call(original, "terminal.read", { id: terminal.id, offset: 0 })).details).toMatchObject({
-				state: "exited",
-				output: expect.stringContaining("MODEL_OUTPUT"),
-			});
+			// 关闭即移除：列表里不再有它，后续读取按未知终端处理。
+			expect((await call(original, "terminal.list")).details).toEqual({ terminals: [] });
+			expect((await call(original, "terminal.read", { id: terminal.id, offset: 0 })).isError).toBe(true);
 		} finally {
 			await controls.shutdown(true);
 			original.cleanup();
@@ -258,7 +257,8 @@ describe.skipIf(process.platform === "win32")("terminal controls", () => {
 			expect(editor).not.toHaveBeenCalled();
 			expect(confirm).toHaveBeenCalledTimes(1);
 			expect(snapshots[0]).toContain("Persistent terminals");
-			expect(snapshots[4]).toContain("exited");
+			// ctrl+k 关掉终端后，列表里不再保留已关闭的壳。
+			expect(snapshots[4]).toContain("No terminals in this session");
 		} finally {
 			unsubscribe();
 			await controls.shutdown(true);

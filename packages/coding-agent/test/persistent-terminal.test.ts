@@ -248,20 +248,14 @@ describe.skipIf(process.platform === "win32")("persistent terminals", () => {
 		});
 	});
 
-	it("retains output and shell exit status after a natural exit", async () => {
+	it("removes a naturally exited terminal from the list like close", async () => {
 		const info = await open();
 		terminals.write("owner", info.id, "printf 'FINAL_%s\\n' OUTPUT; exit 7\n");
-		await vi.waitFor(() => expect(terminals.status("owner", info.id).state).toBe("exited"));
-		expect(await terminals.read("owner", info.id)).toMatchObject({
-			state: "exited",
-			exitCode: 7,
-			finishedAt: expect.any(Number),
-			output: expect.stringContaining("FINAL_OUTPUT"),
-		});
-		expect(() => terminals.write("owner", info.id, "pwd\n")).toThrow("not open");
-		expect(await terminals.close("owner", info.id)).toMatchObject({ state: "exited", exitCode: 7 });
+		await vi.waitFor(() => expect(() => terminals.status("owner", info.id)).toThrow("Unknown terminal"));
+		expect(terminals.list("owner")).toEqual([]);
 		expect(terminals.active).toBe(0);
-		expect(() => terminals.status("owner", info.id)).toThrow("Unknown terminal");
+		expect(() => terminals.write("owner", info.id, "pwd\n")).toThrow("Unknown terminal");
+		await expect(terminals.close("owner", info.id)).rejects.toThrow("Unknown terminal");
 	});
 
 	it("scopes listing, reads, writes, and closing to the owning session", async () => {
