@@ -161,7 +161,7 @@ export class PersistentTerminals {
 		return entry.info;
 	}
 
-	/** Lists only the owning session's terminals, including shells that exited. */
+	/** Lists only the owning session's terminals. Closed terminals are removed, not archived. */
 	list(sessionId: string): TerminalInfo[] {
 		return [...this.entries.values()]
 			.filter((entry) => entry.info.sessionId === sessionId)
@@ -287,13 +287,21 @@ export class PersistentTerminals {
 		return entry.info;
 	}
 
-	/** Closes the terminal and its process tree; repeated closes are harmless. */
+	/** Closes the terminal and its process tree and drops it from the list (no archive). */
 	async close(sessionId: string, id: string): Promise<TerminalInfo> {
 		const entry = this.get(sessionId, id);
-		if (entry.info.state === "exited") return entry.info;
-		entry.closing ??= this.terminate(entry);
-		await entry.closing;
-		return entry.info;
+		try {
+			if (entry.info.state !== "exited") {
+				entry.closing ??= this.terminate(entry);
+				await entry.closing;
+			}
+			return entry.info;
+		} finally {
+			// 关闭即移除：终端列表不再保留已关闭的壳，避免一次会话里越堆越多。
+			this.entries.delete(id);
+			entry.listeners.clear();
+			this.changed();
+		}
 	}
 
 	/** Closes all live PTYs before Pi exits. */

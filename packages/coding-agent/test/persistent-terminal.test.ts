@@ -163,7 +163,9 @@ describe.skipIf(process.platform === "win32")("persistent terminals", () => {
 		const info = await open();
 		vi.stubEnv("PATH", directory);
 		await expect(terminals.close("owner", info.id)).rejects.toThrow();
-		expect(terminals.status("owner", info.id).state).toBe("exited");
+		// 关掉即从列表移除，不保留已退出的壳
+		expect(() => terminals.status("owner", info.id)).toThrow("Unknown terminal");
+		expect(terminals.list("owner")).toEqual([]);
 		expect(terminals.active).toBe(0);
 	});
 	it("uses a real TTY and preserves cwd and environment across commands", async () => {
@@ -259,6 +261,7 @@ describe.skipIf(process.platform === "win32")("persistent terminals", () => {
 		expect(() => terminals.write("owner", info.id, "pwd\n")).toThrow("not open");
 		expect(await terminals.close("owner", info.id)).toMatchObject({ state: "exited", exitCode: 7 });
 		expect(terminals.active).toBe(0);
+		expect(() => terminals.status("owner", info.id)).toThrow("Unknown terminal");
 	});
 
 	it("scopes listing, reads, writes, and closing to the owning session", async () => {
@@ -282,11 +285,11 @@ describe.skipIf(process.platform === "win32")("persistent terminals", () => {
 			const process = spawnSync("ps", ["-p", child[1], "-o", "stat="], { encoding: "utf8" });
 			expect(process.stdout.trim() === "" || process.stdout.trim().startsWith("Z")).toBe(true);
 		});
-		expect(terminals.status("owner", first.id).state).toBe("exited");
+		expect(() => terminals.status("owner", first.id)).toThrow("Unknown terminal");
 		expect(terminals.status("owner", second.id).state).toBe("open");
 		await terminals.closeAll();
 		expect(terminals.active).toBe(0);
-		expect(terminals.status("owner", second.id).state).toBe("exited");
+		expect(terminals.list("owner")).toEqual([]);
 	});
 
 	it("shows colour to a screen while the model reads plain text", async () => {
