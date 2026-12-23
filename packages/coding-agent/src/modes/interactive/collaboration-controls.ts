@@ -379,7 +379,17 @@ export class CollaborationControls {
 					if (group.length > 1) {
 						const answers = await this.ui.askQuestions(group.map(batchRequest));
 						if (session !== this.session || this.closed || answers?.length !== group.length) return;
-						if (answers.some((answer) => answer.status !== answers[0].status)) return;
+						// 逐题作答与跳过可以混在同一批；只有整批暂存或整批取消才是统一状态。
+						const statuses = answers.map((answer) => answer.status);
+						const deferred = statuses.every((status) => status === "deferred");
+						const cancelled = statuses.every((status) => status === "cancelled");
+						if (statuses.includes("deferred") && !deferred) return;
+						if (
+							!deferred &&
+							!cancelled &&
+							statuses.some((status) => status !== "answered" && status !== "skipped")
+						)
+							return;
 						for (const [index, item] of group.entries()) {
 							const answer = answers[index];
 							this.recordAnswer(session, item, answer);
